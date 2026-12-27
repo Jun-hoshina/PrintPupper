@@ -1,0 +1,65 @@
+{
+  "task": "Printpupper-CandC-Rough-Play-v0",
+  "checkpoint": "/home/hoshina/PrintPupper/isaaclab/logs/rsl_rl/printpupper_candC_rough/2026-12-27_20-13-57_upright_v2/model_999.pt",
+  "control_dt": 0.02,
+  "control_hz": 50.0,
+  "history_length": 10,
+  "history_layout": "term_major_oldest_to_newest",
+  "obs_dim": 230,
+  "action_dim": 12,
+  "action_scale": 0.35,
+  "action_clip": 2.0,
+  "action_ema_alpha": 0.35,
+  "action_max_delta_per_step": 0.08,
+  "gait_clock_hz": 1.6,
+  "active_joint_names": [
+    "bl_shoulder_joint",
+    "br_shoulder_joint",
+    "fl_shoulder_joint",
+    "fr_shoulder_joint",
+    "bl_thigh_joint",
+    "bl_upperknee_joint",
+    "br_thigh_joint",
+    "br_upperknee_joint",
+    "fl_thigh_joint",
+    "fl_upperknee_joint",
+    "fr_thigh_joint",
+    "fr_upperknee_joint"
+  ],
+  "policy_obs_terms": [
+    {
+      "name": "base_ang_vel",
+      "dim": 3
+    },
+    {
+      "name": "projected_gravity",
+      "dim": 3
+    },
+    {
+      "name": "velocity_commands",
+      "dim": 3
+    },
+    {
+      "name": "gait_clock",
+      "dim": 2
+    },
+    {
+      "name": "actions",
+      "dim": 12
+    }
+  ],
+  "command_limits": {
+    "vx": [
+      -0.15,
+      0.25
+    ],
+    "vy": [
+      -0.12,
+      0.12
+    ],
+    "wz": [
+      -1.0,
+      1.0
+    ]
+  }
+}

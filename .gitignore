@@ -1,1 +1,9 @@
 __pycache__/
+*.pyc
+*.egg-info/
+.venv/
+isaaclab/logs/
+isaaclab/outputs/
+outputs/
+isaaclab/assets/configuration/
+src/rl/logs/

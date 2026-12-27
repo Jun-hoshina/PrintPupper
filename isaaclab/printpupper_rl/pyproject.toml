@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "printpupper_rl"
+version = "0.1.0"
+description = "Isaac Lab Sim2Real RL environments for PrintPupper v0.2 (Pi 5)"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["printpupper_rl*"]

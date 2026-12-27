@@ -1,0 +1,45 @@
+# PrintPupper v0.2 (Raspberry Pi 5 port) physical & actuator parameters
+# Single source of truth shared across URDF generation, Isaac Lab training, and verification.
+
+robot:
+  name: "PrintPupper_v02_Sim2Real"
+  total_mass_target_kg: 1.719  # Measured total mass with 2S LiPo battery & Pi 5 (1719 g)
+
+  # Mass overrides [kg] reflecting real hardware distribution:
+  # - base_link: torso PLA + 2S LiPo + Pi 5 + PCB + 4x torso DS3235 servos + wiring/fasteners
+  # - *_shoulder_link_1: coxa PLA + 2x DS3235 servos (~120g) + bearings/fasteners
+  # - thigh / upperknee / lowerknee / calf: keep CAD-derived lightweight link masses (~209.3g total)
+  # Remaining delta to hit exact total_mass_target_kg is absorbed into base_link.
+  link_mass_overrides_kg:
+    fl_shoulder_link_1: 0.142
+    fr_shoulder_link_1: 0.142
+    bl_shoulder_link_1: 0.142
+    br_shoulder_link_1: 0.142
+
+  # Optional base COM offset adjustment [m] in base_link frame (+X front, +Y left, +Z up)
+  base_com_offset_m: [0.007, 0.0, 0.015]
+
+  # Safe joint limits [rad] relative to calibrated neutral pose (joint_pos = 0.0)
+  # Kept well inside both 270-deg servo bounds (+/-1.57 rad) and 4-bar linkage singularity limits.
+  joint_limits_rad:
+    shoulder: [-0.45, 0.45]
+    thigh: [-0.80, 0.80]
+    upperknee: [-0.80, 0.80]
+    lowerknee: [-1.80, 1.80]
+    calf: [-1.80, 1.80]
+
+  # DS3235 270-deg @ 7.4V servo limits
+  servo:
+    effort_limit_nm: 3.2      # ~32-35 kgf*cm at 7.4V
+    velocity_limit_rad_s: 9.0 # ~0.115 s / 60 deg
+    stiffness: 20.0
+    damping: 0.5
+    active_armature: 0.001    # Verified by verify_physics.py (vs old 0.01)
+    passive_damping: 0.005    # 693ZZ ball bearing friction
+    passive_armature: 0.0005
+
+  # Closed-loop joint settings in USD
+  closed_loop:
+    joint_type: "spherical"   # "spherical" avoids axial over-constraint across 11.5mm Y offset
+    enable_projection: true
+    projection_linear_tolerance: 0.0001
