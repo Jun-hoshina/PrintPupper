@@ -1,0 +1,9 @@
+{
+  "_comment": "DS3235 servo PWM conversion profile. Change servo_range_deg between 180 and 270 to match your servos.",
+  "servo_range_deg": 270.0,
+  "pwm_freq_hz": 100,
+  "pwm_usec_neutral": 1500,
+  "pwm_usec_hard_min": 500,
+  "pwm_usec_hard_max": 2500,
+  "model_span_deg": 180.0
+}

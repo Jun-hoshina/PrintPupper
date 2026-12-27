@@ -101,13 +101,13 @@ class Controller:
 
             # Construct foot rotation matrix to compensate for body tilt
             (roll, pitch, yaw) = quat2euler(state.quat_orientation)
-            correction_factor = 0.8
-            max_tilt = 0.4
-            roll_compensation = correction_factor * np.clip(roll, -max_tilt, max_tilt)
-            pitch_compensation = correction_factor * np.clip(pitch, -max_tilt, max_tilt)
-            rmat = euler2mat(roll_compensation, pitch_compensation, 0)
-
-            trot_rotated_foot_locations = rmat.T @ trot_rotated_foot_locations
+            correction_factor = getattr(self.config, "imu_correction_factor", 0.8)
+            max_tilt = getattr(self.config, "imu_max_tilt", 0.4)
+            if getattr(self.config, "imu_enable_in_trot", True):
+                roll_compensation = correction_factor * np.clip(roll, -max_tilt, max_tilt)
+                pitch_compensation = correction_factor * np.clip(pitch, -max_tilt, max_tilt)
+                rmat = euler2mat(roll_compensation, pitch_compensation, 0)
+                trot_rotated_foot_locations = rmat.T @ trot_rotated_foot_locations
 
             state.joint_angles = self.inverse_kinematics(
                 trot_rotated_foot_locations, self.config
@@ -168,6 +168,15 @@ class Controller:
             )
             @ state.foot_locations
         )
+        # Optional IMU attitude stabilization during REST stance
+        if getattr(self.config, "imu_enable_in_rest", False):
+            (roll, pitch, _yaw) = quat2euler(state.quat_orientation)
+            correction_factor = getattr(self.config, "imu_correction_factor", 0.35)
+            max_tilt = getattr(self.config, "imu_max_tilt", 0.35)
+            roll_comp = correction_factor * np.clip(roll, -max_tilt, max_tilt)
+            pitch_comp = correction_factor * np.clip(pitch, -max_tilt, max_tilt)
+            rmat = euler2mat(roll_comp, pitch_comp, 0.0)
+            rest_rotated_foot_locations = rmat.T @ rest_rotated_foot_locations
         return rest_rotated_foot_locations
 
     def set_pose_to_default(self, state):

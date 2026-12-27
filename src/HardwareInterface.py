@@ -1,7 +1,17 @@
 import math
+import os
+import sys
+from pathlib import Path
 import numpy as np
-import pigpio
-import RPi.GPIO as GPIO
+try:
+    import RPi.GPIO as GPIO
+except Exception:
+    GPIO = None
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 from Config import ServoParams, PWMParams
 from compute_unparallel_link_knee import compute_unparallel_link_knee
 
@@ -18,21 +28,39 @@ class DummyPigpio:
    def set_PWM_dutycycle(self, user_gpio, dutycycle):
        return int(0)
 
+   def stop(self):
+       return
+
+def _create_pwm_backend(servo_params):
+    backend = os.environ.get("PRINTPUPPER_PWM_BACKEND", "rp1_pio").lower()
+    if backend == "dummy":
+        return DummyPigpio()
+    if backend == "pigpio":
+        import pigpio
+        return pigpio.pi()
+    from rp1_pio_pwm import pi as rp1_pi
+    return rp1_pi(freq_hz=servo_params.pwm_freq)
+
 class HardwareInterface:
     def __init__(self, config):
-        GPIO.setmode(GPIO.BCM)
-        GPIO.setup(LED_GREEN_GPIO, GPIO.OUT)
-        GPIO.setup(LED_BLUE_GPIO, GPIO.OUT)
-        GPIO.output(LED_GREEN_GPIO, False)
-        GPIO.output(LED_BLUE_GPIO, False)
+        self._led_available = False
+        if GPIO is not None:
+            try:
+                GPIO.setmode(GPIO.BCM)
+                GPIO.setup(LED_GREEN_GPIO, GPIO.OUT)
+                GPIO.setup(LED_BLUE_GPIO, GPIO.OUT)
+                GPIO.output(LED_GREEN_GPIO, False)
+                GPIO.output(LED_BLUE_GPIO, False)
+                self._led_available = True
+            except Exception as exc:
+                print(f"Warning: LED GPIO unavailable ({exc}); continuing without onboard LEDs")
         print('GPIO LED GREEN [ ', LED_GREEN_GPIO, 'pin ]', sep='')
         print('GPIO LED BLUE  [ ', LED_BLUE_GPIO, 'pin ]', sep='')
 
         self.config = config
-        self.pigpio = pigpio.pi()
-        # self.pigpio = DummyPigpio()    # for debug run
         self.pwm_params = PWMParams()
         self.servo_params = ServoParams()
+        self.pigpio = _create_pwm_backend(self.servo_params)
         self.initialize_pwm()
         self.culk = compute_unparallel_link_knee(self.config)
         self.compute_normal_kneeX = np.zeros(4)
@@ -113,11 +141,21 @@ class HardwareInterface:
         return
 
     def set_led_green(self, onoff):
-        GPIO.output(LED_GREEN_GPIO, onoff)
+        if self._led_available and GPIO is not None:
+            GPIO.output(LED_GREEN_GPIO, onoff)
         return
 
     def set_led_blue(self, onoff):
-        GPIO.output(LED_BLUE_GPIO, onoff)
+        if self._led_available and GPIO is not None:
+            GPIO.output(LED_BLUE_GPIO, onoff)
+        return
+
+    def close(self):
+        try:
+            self.deactivate_servos()
+        finally:
+            if hasattr(self.pigpio, "stop"):
+                self.pigpio.stop()
         return
 
     # 非平行リンク機構の導入 ------------------------------------------------------------------------

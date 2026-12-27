@@ -22,24 +22,41 @@ class ServoParams:
     def __init__(self):
         self.pwm_freq = 100
 
-# If you choose 270deg servo, please "touch _servo_type_270deg"
-# if enable "_servo_type_270deg"
-        svflg = "_servo_type_270deg"
-        file_path = Path(__file__).parent / svflg
-        if file_path.is_file():
-            self.pwm_usec_neutral = 1500
-            self.pwm_usec_max = 1500 + 666
-            self.pwm_usec_min = 1500 - 666
-        else:
-# default "_servo_type_180deg"
-            svflg = "_servo_type_180deg"
-            self.pwm_usec_neutral = 1500
-            self.pwm_usec_max = 1500 + 1000
-            self.pwm_usec_min = 1500 - 1000
-        print(f"choose {svflg} rotate 1rad in PWM usec {self.pwm_usec_min} - {self.pwm_usec_neutral} - {self.pwm_usec_max}")
-
-        self.pwm_usec_range = int(1000000 / self.pwm_freq)
-        self.pwm_usec_per_rad = (self.pwm_usec_max - self.pwm_usec_min) / np.pi
+        # Load adjustable servo profile (rp1_pio_pwm/servo_profile.json, _servo_type_270deg, or env)
+        repo_root = Path(__file__).resolve().parents[1]
+        if str(repo_root) not in __import__("sys").path:
+            __import__("sys").path.insert(0, str(repo_root))
+        try:
+            from rp1_pio_pwm.servo_profile import load_servo_profile
+            prof = load_servo_profile(Path(__file__).resolve().parent)
+            self.pwm_freq = prof["pwm_freq"]
+            self.pwm_usec_neutral = prof["pwm_usec_neutral"]
+            self.pwm_usec_min = prof["pwm_usec_min"]
+            self.pwm_usec_max = prof["pwm_usec_max"]
+            self.pwm_usec_range = prof["pwm_usec_range"]
+            self.pwm_usec_per_rad = prof["pwm_usec_per_rad"]
+            self.servo_range_deg = prof["servo_range_deg"]
+            print(
+                f"servo profile ({prof['source']}): {self.servo_range_deg:.0f}deg "
+                f"PWM {self.pwm_usec_min}-{self.pwm_usec_neutral}-{self.pwm_usec_max}us "
+                f"({self.pwm_usec_per_rad:.1f}us/rad, {self.pwm_freq}Hz)"
+            )
+        except Exception:
+            # Fallback to original PrintPupper file-flag behavior
+            svflg = "_servo_type_270deg"
+            file_path = Path(__file__).parent / svflg
+            if file_path.is_file():
+                self.pwm_usec_neutral = 1500
+                self.pwm_usec_max = 1500 + 666
+                self.pwm_usec_min = 1500 - 666
+            else:
+                svflg = "_servo_type_180deg"
+                self.pwm_usec_neutral = 1500
+                self.pwm_usec_max = 1500 + 1000
+                self.pwm_usec_min = 1500 - 1000
+            print(f"choose {svflg} rotate 1rad in PWM usec {self.pwm_usec_min} - {self.pwm_usec_neutral} - {self.pwm_usec_max}")
+            self.pwm_usec_range = int(1000000 / self.pwm_freq)
+            self.pwm_usec_per_rad = (self.pwm_usec_max - self.pwm_usec_min) / np.pi
 
         # The neutral angle of the joint relative to the modeled zero-angle in degrees, for each joint
         self.neutral_angle_degrees = NEUTRAL_ANGLE_DEGREES

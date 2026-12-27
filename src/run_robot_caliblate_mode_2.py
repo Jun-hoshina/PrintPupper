@@ -147,7 +147,8 @@ class run_robot_caliblate_mode():
         formatted_str = [[x for x in row] for row in self.target_neutraldegs]
 
         # Overwrite ServoCalibration.py file with modified values
-        with open("/home/pi/PrintPupper/src/ServoCalibration.py", "w") as f:
+        calib_path = __import__("pathlib").Path(__file__).resolve().parent / "ServoCalibration.py"
+        with open(calib_path, "w") as f:
             print(preamble1, file = f)
             print(preamble2, file = f)
             print(preamble3, file = f)

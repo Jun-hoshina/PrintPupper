@@ -1,0 +1,35 @@
+; Hardware pulse-width and period capture program for self-verification on SM1.
+; Runs at 20 MHz (clk_sys 200 MHz / 10 => 50 ns/cycle).
+; Each loop iteration takes 2 cycles = 0.1 us.
+;
+; Configure:
+;   in_base = target_gpio
+;   jmp_pin = target_gpio
+;   autopush = false
+;
+; Output to RX FIFO (2 words per PWM cycle):
+;   word 0: high_count  -> high_us  = (2 * high_count + 4) * 0.05
+;   word 1: low_count   -> low_us   = (2 * low_count  + 5) * 0.05
+;   period_us = high_us + low_us = (2 * (high_count + low_count) + 9) * 0.05
+
+.program pulse_capture
+    wait 0 pin 0        ; Sync to LOW first so we never start mid-pulse
+    wait 1 pin 0        ; Wait for rising edge
+.wrap_target
+    mov x, ~null        ; 1 cycle: X = 0xFFFFFFFF
+high_loop:
+    jmp pin high_dec    ; 1 cycle: stay in loop while HIGH
+    jmp high_done       ; 1 cycle: pin went LOW
+high_dec:
+    jmp x-- high_loop   ; 1 cycle: decrement X (total 2 cycles/iter)
+high_done:
+    mov isr, ~x         ; 1 cycle: count = ~X
+    push block          ; 1 cycle: push high_count
+    mov x, ~null        ; 1 cycle: X = 0xFFFFFFFF
+low_loop:
+    jmp pin low_done    ; 1 cycle: pin went HIGH
+    jmp x-- low_loop    ; 1 cycle: decrement X (total 2 cycles/iter)
+low_done:
+    mov isr, ~x         ; 1 cycle: count = ~X
+    push block          ; 1 cycle: push low_count
+.wrap

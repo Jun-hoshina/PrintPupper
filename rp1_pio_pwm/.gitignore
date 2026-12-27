@@ -1,0 +1,8 @@
+librp1_servo_pwm.so
+rp1_pio_stop
+*.pio.h
+tests/test_frame_builder
+tests/verify_waveforms
+tests/check_pins_low
+__pycache__/
+*.bak

@@ -1,0 +1,20 @@
+; RP1 PIO 12ch event-driven servo PWM program
+; Each event consists of two 32-bit words pushed to TX FIFO via DMA:
+;   word 0: 32-bit GPIO output bitmask (bits 0..27 map to BCM GPIO 0..27;
+;           only pins configured as RP1 GPIO_FUNC_PIO are driven)
+;   word 1: delay loop count N (total event duration = N + 5 PIO cycles)
+;
+; With SM clock = 10 MHz (clk_sys 200 MHz / 20), 1 cycle = 0.1 us.
+; A 1 us pulse delta is 10 cycles => N = 5 (>= 0).
+; The final event of every frame MUST have bitmask = 0x00000000 so that
+; if TX FIFO ever stalls, all servo outputs stay safely LOW.
+
+.program servo_pwm_events
+.wrap_target
+    pull block          ; 1 cycle: load 32-bit pin bitmask into OSR
+    out pins, 28        ; 1 cycle: update GPIO 0..27 simultaneously
+    pull block          ; 1 cycle: load 32-bit delay count N into OSR
+    mov x, osr          ; 1 cycle: transfer N to scratch X
+wait_loop:
+    jmp x-- wait_loop   ; (N + 1) cycles
+.wrap
