@@ -41,6 +41,7 @@ from Config import Configuration
 from HardwareInterface import HardwareInterface
 from rl.imu_adapter import MockIMUAdapter, PrintPupperIMUAdapter
 from rl.joint_mapping import (
+    DEFAULT_CALIB_REF_ANGLES_RAD,
     DEFAULT_SAFE_LIMITS_RAD,
     JointMapper,
     load_sim_to_hw_signs,
@@ -162,15 +163,36 @@ def main() -> int:
     robot_cfg = Configuration()
     hw = HardwareInterface(robot_cfg)
     signs = load_sim_to_hw_signs()
+    calib_ofst_deg = np.rad2deg(DEFAULT_CALIB_REF_ANGLES_RAD) - hw.servo_params.neutral_angle_degrees
+    print(f"[RL] Applied calibration offsets (deg) [FR, FL, BR, BL]:\n{np.round(calib_ofst_deg, 2)}")
     mapper = JointMapper(
         joint_names=joint_names,
-        neutral_angles_rad=hw.servo_params.neutral_angles,
+        neutral_angles_rad=DEFAULT_CALIB_REF_ANGLES_RAD,
         sim_to_hw_signs=signs,
         limits_rad=DEFAULT_SAFE_LIMITS_RAD,
         max_step_rad=action_max_delta if action_max_delta > 0.0 else 0.15,
     )
 
-    imu = MockIMUAdapter() if args.mock_imu else PrintPupperIMUAdapter(calibrate=True)
+    imu = MockIMUAdapter() if args.mock_imu else PrintPupperIMUAdapter(calibrate=False)
+    if not args.mock_imu:
+        print("[RL] Keep robot completely STILL for MPU gyro bias calibration (~1.2 s)...", flush=True)
+        for attempt in range(5):
+            imu.imu.calibrate_stationary(140)
+            time.sleep(0.05)
+            chk = imu.read()
+            w_norm = float(np.linalg.norm(chk.base_ang_vel))
+            if w_norm < 0.08:
+                print(
+                    f"[RL] IMU calibrated OK (attempt {attempt + 1}): "
+                    f"w=({chk.base_ang_vel[0]:+.3f},{chk.base_ang_vel[1]:+.3f},{chk.base_ang_vel[2]:+.3f}) rad/s, "
+                    f"g=({chk.projected_gravity[0]:+.3f},{chk.projected_gravity[1]:+.3f},{chk.projected_gravity[2]:+.3f})",
+                    flush=True,
+                )
+                break
+            print(
+                f"[RL] Robot moved during IMU calibration (|w|={w_norm:.2f} rad/s); retrying...",
+                flush=True,
+            )
     history = TermMajorHistoryBuffer(term_specs, history_length)
 
     stop = {"flag": False, "reason": "user"}
@@ -276,10 +298,15 @@ def main() -> int:
                 clipped_action = np.clip(raw_action, -action_clip, action_clip)
                 sim_deltas = clipped_action * action_scale
                 if 0.0 < action_ema_alpha < 1.0:
-                    filtered_sim_deltas = action_ema_alpha * sim_deltas + (1.0 - action_ema_alpha) * filtered_sim_deltas
+                    target_deltas = action_ema_alpha * sim_deltas + (1.0 - action_ema_alpha) * filtered_sim_deltas
                 else:
-                    filtered_sim_deltas = sim_deltas
-                hw_angles = mapper.sim_deltas_to_hw_angles(filtered_sim_deltas, apply_rate_limit=True)
+                    target_deltas = sim_deltas
+                if action_max_delta > 0.0:
+                    step_delta = np.clip(target_deltas - filtered_sim_deltas, -action_max_delta, action_max_delta)
+                    filtered_sim_deltas = filtered_sim_deltas + step_delta
+                else:
+                    filtered_sim_deltas = target_deltas
+                hw_angles = mapper.sim_deltas_to_hw_angles(filtered_sim_deltas, apply_rate_limit=False)
                 hw.send_servo_commands(hw_angles)
                 last_action = clipped_action
 

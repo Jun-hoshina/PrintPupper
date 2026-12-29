@@ -1,0 +1,14 @@
+{
+  "fl_shoulder_joint": 1.0,
+  "fr_shoulder_joint": -1.0,
+  "bl_shoulder_joint": -1.0,
+  "br_shoulder_joint": 1.0,
+  "fl_thigh_joint": 1.0,
+  "fr_thigh_joint": 1.0,
+  "bl_thigh_joint": 1.0,
+  "br_thigh_joint": 1.0,
+  "fl_upperknee_joint": -1.0,
+  "fr_upperknee_joint": -1.0,
+  "bl_upperknee_joint": -1.0,
+  "br_upperknee_joint": -1.0
+}

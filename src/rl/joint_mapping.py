@@ -22,8 +22,26 @@ import numpy as np
 LEG_TO_INDEX: Dict[str, int] = {"fr": 0, "fl": 1, "br": 2, "bl": 3}
 AXIS_TO_INDEX: Dict[str, int] = {"shoulder": 0, "thigh": 1, "upperknee": 2}
 
+# Ideal physical neutral angles (rad) corresponding to Isaac Lab joint_pos = 0.0.
+# Passing this (NOT ServoParams.neutral_angles) into HardwareInterface.angle_to_pwmdutycycle()
+# ensures angle_deviation = (DEFAULT - ServoCalibration.NEUTRAL + sim_delta) * multi,
+# properly applying the per-servo calibration offsets from src/ServoCalibration.py.
+DEFAULT_CALIB_REF_ANGLES_RAD: np.ndarray = np.deg2rad(
+    np.array(
+        [
+            [0.0, 0.0, 0.0, 0.0],
+            [45.0, 45.0, 45.0, 45.0],
+            [-45.0, -45.0, -45.0, -45.0],
+        ],
+        dtype=np.float64,
+    )
+)
+
 # Geometrically derived signs mapping Isaac Lab joint delta (+rad) -> HardwareInterface angle delta (+rad)
-# Verify on stand with src/rl/verify_joint_signs.py before first ground test!
+# Verified against printpupper_clean.urdf + Kinematics.py + compute_unparallel_link_knee.py:
+#   - shoulder: +outward on FL(+1)/FR(-1), +inward on BL(-1)/BR(+1)
+#   - thigh:    +rad swings thigh BACKWARD (matches HardwareInterface axis 1 +)
+#   - upperknee:+rad in URDF extends foot DOWN/BACKWARD, which is MINUS in HardwareInterface axis 2 (-1)
 DEFAULT_SIM_TO_HW_SIGNS: Dict[str, float] = {
     "fl_shoulder_joint": +1.0,
     "fr_shoulder_joint": -1.0,
@@ -33,10 +51,10 @@ DEFAULT_SIM_TO_HW_SIGNS: Dict[str, float] = {
     "fr_thigh_joint": +1.0,
     "bl_thigh_joint": +1.0,
     "br_thigh_joint": +1.0,
-    "fl_upperknee_joint": +1.0,
-    "fr_upperknee_joint": +1.0,
-    "bl_upperknee_joint": +1.0,
-    "br_upperknee_joint": +1.0,
+    "fl_upperknee_joint": -1.0,
+    "fr_upperknee_joint": -1.0,
+    "bl_upperknee_joint": -1.0,
+    "br_upperknee_joint": -1.0,
 }
 
 DEFAULT_SAFE_LIMITS_RAD: Dict[str, Tuple[float, float]] = {

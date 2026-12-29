@@ -16,7 +16,12 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from rl.imu_adapter import controller_rp_to_isaac_gravity
-from rl.joint_mapping import DEFAULT_SAFE_LIMITS_RAD, DEFAULT_SIM_TO_HW_SIGNS, JointMapper
+from rl.joint_mapping import (
+    DEFAULT_CALIB_REF_ANGLES_RAD,
+    DEFAULT_SAFE_LIMITS_RAD,
+    DEFAULT_SIM_TO_HW_SIGNS,
+    JointMapper,
+)
 from rl.policy_numpy import NumpyMLPPolicy
 from rl.run_rl_policy import TermMajorHistoryBuffer
 
@@ -78,6 +83,34 @@ class TestJointMapper(unittest.TestCase):
         hw_clip = mapper.sim_deltas_to_hw_angles(np.full(12, 2.0, dtype=np.float32), apply_rate_limit=False)
         self.assertAlmostEqual(hw_clip[0, 1], +0.45, places=5)
         self.assertAlmostEqual(hw_clip[1, 1], +0.80, places=5)
+
+    def test_calibration_offset_matches_calibrate_keyboard(self) -> None:
+        import os
+        os.environ["PRINTPUPPER_PWM_BACKEND"] = "dummy"
+        from Config import Configuration
+        from HardwareInterface import HardwareInterface
+
+        hw = HardwareInterface(Configuration())
+        mapper = JointMapper(
+            joint_names=list(DEFAULT_SIM_TO_HW_SIGNS.keys()),
+            neutral_angles_rad=DEFAULT_CALIB_REF_ANGLES_RAD,
+            sim_to_hw_signs=DEFAULT_SIM_TO_HW_SIGNS,
+            limits_rad=DEFAULT_SAFE_LIMITS_RAD,
+        )
+        zero_hw = mapper.sim_deltas_to_hw_angles(np.zeros(12, dtype=np.float32), apply_rate_limit=False)
+        expected_ofst_rad = DEFAULT_CALIB_REF_ANGLES_RAD - hw.servo_params.neutral_angles
+        for leg in range(4):
+            for axis in range(3):
+                us_rl = hw.angle_to_pwmdutycycle(zero_hw[axis, leg], axis, leg)
+                us_calib = hw.angle_to_pwmdutycycle_noncab(expected_ofst_rad[axis, leg], axis, leg)
+                self.assertEqual(us_rl, us_calib)
+        hw.close()
+
+    def test_upperknee_sign_matches_leg_extension(self) -> None:
+        """URDF +upperknee extends foot DOWN/BACKWARD, which must be negative delta in HardwareInterface axis 2."""
+        for leg in ("fl", "fr", "bl", "br"):
+            self.assertEqual(DEFAULT_SIM_TO_HW_SIGNS[f"{leg}_upperknee_joint"], -1.0)
+            self.assertEqual(DEFAULT_SIM_TO_HW_SIGNS[f"{leg}_thigh_joint"], +1.0)
 
 
 class TestNumpyMLPPolicy(unittest.TestCase):

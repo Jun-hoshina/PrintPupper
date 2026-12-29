@@ -25,6 +25,7 @@ if _SRC_DIR not in sys.path:
 from Config import Configuration
 from HardwareInterface import HardwareInterface
 from rl.joint_mapping import (
+    DEFAULT_CALIB_REF_ANGLES_RAD,
     DEFAULT_SAFE_LIMITS_RAD,
     JointMapper,
     SIGNS_OVERRIDE_PATH,
@@ -40,10 +41,10 @@ EXPECTED_DIRECTION_DESC = {
     "fr_thigh_joint": "FR upper leg swings BACKWARD (-X, +Y right-hand)",
     "bl_thigh_joint": "BL upper leg swings BACKWARD (-X, +Y right-hand)",
     "br_thigh_joint": "BR upper leg swings BACKWARD (-X, +Y right-hand)",
-    "fl_upperknee_joint": "FL knee servo horn rotates CW viewed from left (+Y right-hand, foot extends/moves back)",
-    "fr_upperknee_joint": "FR knee servo horn rotates CW viewed from left (+Y right-hand, foot extends/moves back)",
-    "bl_upperknee_joint": "BL knee servo horn rotates CW viewed from left (+Y right-hand, foot extends/moves back)",
-    "br_upperknee_joint": "BR knee servo horn rotates CW viewed from left (+Y right-hand, foot extends/moves back)",
+    "fl_upperknee_joint": "FL foot extends DOWNWARD and BACKWARD (leg lengthens)",
+    "fr_upperknee_joint": "FR foot extends DOWNWARD and BACKWARD (leg lengthens)",
+    "bl_upperknee_joint": "BL foot extends DOWNWARD and BACKWARD (leg lengthens)",
+    "br_upperknee_joint": "BR foot extends DOWNWARD and BACKWARD (leg lengthens)",
 }
 
 
@@ -68,7 +69,7 @@ def main() -> int:
     hw = HardwareInterface(config)
     mapper = JointMapper(
         joint_names=joint_names,
-        neutral_angles_rad=hw.servo_params.neutral_angles,
+        neutral_angles_rad=DEFAULT_CALIB_REF_ANGLES_RAD,
         sim_to_hw_signs=signs,
         limits_rad=DEFAULT_SAFE_LIMITS_RAD,
     )
