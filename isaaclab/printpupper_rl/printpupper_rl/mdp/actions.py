@@ -33,8 +33,9 @@ class DelayedJointPositionAction(JointPositionAction):
         self._max_link_diff = float(cfg.max_link_diff_rad)
         self._max_pin_dist = float(cfg.max_pin_dist_m)
         self._min_pin_dist = float(cfg.min_pin_dist_m)
+        self._max_lr_sh_sum = float(cfg.max_lr_sh_sum_rad)
 
-        # Cache per-joint limits and (thigh, upperknee) pairs in action-vector order for anti-windup & 4-bar guard
+        # Cache per-joint limits, (thigh, upperknee) pairs, and (L/R shoulder, thigh) pairs for physical guards
         self._j_lows = self._asset.data.soft_joint_pos_limits[:, self._joint_ids, 0]
         self._j_highs = self._asset.data.soft_joint_pos_limits[:, self._joint_ids, 1]
         name_to_idx = {n: i for i, n in enumerate(self._joint_names)}
@@ -42,6 +43,20 @@ class DelayedJointPositionAction(JointPositionAction):
             (name_to_idx[f"{leg}_thigh_joint"], name_to_idx[f"{leg}_upperknee_joint"])
             for leg in ("fl", "fr", "bl", "br")
             if f"{leg}_thigh_joint" in name_to_idx and f"{leg}_upperknee_joint" in name_to_idx
+        ]
+        self._lr_sh_th_pairs = [
+            (
+                name_to_idx[f"{l}_shoulder_joint"],
+                name_to_idx[f"{r}_shoulder_joint"],
+                name_to_idx[f"{l}_thigh_joint"],
+                name_to_idx[f"{r}_thigh_joint"],
+                sgn,
+            )
+            for l, r, sgn in (("fl", "fr", +1.0), ("bl", "br", -1.0))
+            if all(
+                k in name_to_idx
+                for k in (f"{l}_shoulder_joint", f"{r}_shoulder_joint", f"{l}_thigh_joint", f"{r}_thigh_joint")
+            )
         ]
 
         self._filtered_targets = torch.zeros_like(self._processed_actions)
@@ -146,6 +161,32 @@ class DelayedJointPositionAction(JointPositionAction):
                     uk = torch.clamp(uk - step * dd_duk, uk_lo, uk_hi)
                 q[:, th_i] = th
                 q[:, uk_i] = uk
+        if self._max_lr_sh_sum > 0.0 and self._lr_sh_th_pairs:
+            # Dorsal left-right leg cross-collision guard (identical to Pi 5 joint_mapping.py):
+            # Cap sh_out_L + sh_out_R <= max_lr_sh_sum_rad smoothly over min(th_L, th_R) in [0.55, 0.80] rad!
+            q = q.clone()
+            for sh_l, sh_r, th_l, th_r, sgn in self._lr_sh_th_pairs:
+                min_th = torch.minimum(q[:, th_l], q[:, th_r])
+                ramp = torch.clamp((min_th - 0.55) / 0.25, min=0.0, max=1.0)
+                if not torch.any(ramp > 0.0):
+                    continue
+                out_l = sgn * q[:, sh_l]
+                out_r = sgn * q[:, sh_r]
+                lo_out_l = torch.minimum(sgn * self._j_lows[:, sh_l], sgn * self._j_highs[:, sh_l])
+                hi_out_l = torch.maximum(sgn * self._j_lows[:, sh_l], sgn * self._j_highs[:, sh_l])
+                lo_out_r = torch.minimum(sgn * self._j_lows[:, sh_r], sgn * self._j_highs[:, sh_r])
+                hi_out_r = torch.maximum(sgn * self._j_lows[:, sh_r], sgn * self._j_highs[:, sh_r])
+                cap = (1.0 - ramp) * (hi_out_l + hi_out_r) + ramp * self._max_lr_sh_sum
+                excess = torch.clamp((out_l + out_r) - cap, min=0.0)
+                if torch.any(excess > 0.0):
+                    new_l = torch.maximum(lo_out_l, out_l - 0.5 * excess)
+                    new_r = torch.maximum(lo_out_r, out_r - 0.5 * excess)
+                    rem = torch.clamp((new_l + new_r) - cap, min=0.0)
+                    l_has_room = (new_l - lo_out_l) > (new_r - lo_out_r)
+                    new_l = torch.where(l_has_room, torch.maximum(lo_out_l, new_l - rem), new_l)
+                    new_r = torch.where(~l_has_room, torch.maximum(lo_out_r, new_r - rem), new_r)
+                    q[:, sh_l] = sgn * new_l
+                    q[:, sh_r] = sgn * new_r
         return q
 
     def process_actions(self, actions: torch.Tensor) -> None:
@@ -202,3 +243,6 @@ class DelayedJointPositionActionCfg(JointPositionActionCfg):
 
     min_pin_dist_m: float = 0.058
     """Minimum 4-bar pin distance [m] when max_pin_dist_m > 0 (prevents compression binding)."""
+
+    max_lr_sh_sum_rad: float = 0.0
+    """If > 0, cap dorsal outward shoulder sum sh_out_L + sh_out_R <= max_lr_sh_sum_rad at high thigh."""

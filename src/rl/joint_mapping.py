@@ -105,6 +105,16 @@ FOURBAR_UKNEE_VEC_XZ_M: Tuple[float, float] = (0.035283, -0.035428)
 DEFAULT_RECOVERY_MAX_PIN_DIST_M: float = 0.137
 DEFAULT_RECOVERY_MIN_PIN_DIST_M: float = 0.058
 
+# Dorsal left-right leg cross-collision guard:
+# At high thigh (th > +0.80 rad), each knee rises up to +80 mm ABOVE the shoulder axis, so swinging
+# BOTH left and right shoulders outward (sh_out > 0) drives both knees inward across Y=0 to collide!
+# Enforcing sh_out_L + sh_out_R <= 1.50 rad (smoothly ramped over min(th_L, th_R) in [0.55, 0.80] rad)
+# guarantees >= 57 mm center-to-center knee clearance (symmetric 0.75+0.75 -> 57 mm, asym 1.45+0.05 -> 65 mm)
+# on BOTH rear (BL-BR) and front (FL-FR) pairs.
+DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD: float = 1.50
+DORSAL_THIGH_RAMP_LO_RAD: float = 0.55
+DORSAL_THIGH_RAMP_HI_RAD: float = 0.80
+
 
 def compute_4bar_pin_distance_m(th: float, uk: float) -> float:
     """Exact 2D XZ distance |P1(uk) - Kc(th)| [m] between calf pivot and lowerknee pivot."""
@@ -201,6 +211,49 @@ def build_leg_thigh_knee_pairs(joint_names: List[str]) -> List[Tuple[int, int]]:
     return pairs
 
 
+def build_lr_shoulder_thigh_pairs(joint_names: List[str]) -> List[Tuple[int, int, int, int, float]]:
+    """Return (sh_L_idx, sh_R_idx, th_L_idx, th_R_idx, outward_sign) for (fl,fr) and (bl,br)."""
+    idx = {n: i for i, n in enumerate(joint_names)}
+    pairs: List[Tuple[int, int, int, int, float]] = []
+    for leg_l, leg_r, sgn in (("fl", "fr", +1.0), ("bl", "br", -1.0)):
+        keys = (f"{leg_l}_shoulder_joint", f"{leg_r}_shoulder_joint", f"{leg_l}_thigh_joint", f"{leg_r}_thigh_joint")
+        if all(k in idx for k in keys):
+            pairs.append((idx[keys[0]], idx[keys[1]], idx[keys[2]], idx[keys[3]], sgn))
+    return pairs
+
+
+def compute_lr_knee_gap_m(sim_deltas_rad: np.ndarray, joint_names: List[str]) -> Tuple[float, float]:
+    """Return (fl_fr_knee_dist_m, bl_br_knee_dist_m) 3D center-to-center knee distances in body frame."""
+    q = np.asarray(sim_deltas_rad, dtype=np.float64).reshape(-1)
+    idx = {n: i for i, n in enumerate(joint_names)}
+
+    def _knee_pos_body(leg: str) -> np.ndarray:
+        is_front = leg in ("fl", "fr")
+        is_left = leg in ("fl", "bl")
+        sgn_sh = +1.0 if is_front else -1.0
+        sh_out = sgn_sh * float(q[idx[f"{leg}_shoulder_joint"]])
+        th = float(q[idx[f"{leg}_thigh_joint"]])
+        # Calf pivot in thigh frame rotated by Ry(th)
+        tx, tz = FOURBAR_THIGH_VEC_XZ_M
+        ct, st = float(np.cos(th)), float(np.sin(th))
+        kx = tx * ct + tz * st
+        kz = -tx * st + tz * ct
+        # Shoulder-frame local position (hip_x_off + thigh_x_off, hip_y_off + knee_y_off, kz)
+        x_sh = 0.067018 if is_front else -0.065582
+        y_sh = +0.045682 if is_left else -0.044218
+        x_th = 0.02365 if is_front else -0.04385
+        y_off = 0.0325 + 0.016
+        cs, ss = float(np.cos(sh_out)), float(np.sin(sh_out))
+        y_loc = y_off * cs - kz * ss
+        z_loc = y_off * ss + kz * cs
+        y_b = y_sh + y_loc if is_left else y_sh - y_loc
+        return np.array([x_sh + x_th + kx, y_b, 0.015 + z_loc], dtype=np.float64)
+
+    fl_fr = float(np.linalg.norm(_knee_pos_body("fl") - _knee_pos_body("fr")))
+    bl_br = float(np.linalg.norm(_knee_pos_body("bl") - _knee_pos_body("br")))
+    return fl_fr, bl_br
+
+
 def clamp_sim_deltas_with_link_guard(
     sim_deltas_rad: np.ndarray,
     lows: np.ndarray,
@@ -208,8 +261,10 @@ def clamp_sim_deltas_with_link_guard(
     thigh_knee_pairs: List[Tuple[int, int]],
     max_link_diff_rad: float = 0.0,
     max_pin_dist_m: float = 0.0,
+    lr_shoulder_thigh_pairs: List[Tuple[int, int, int, int, float]] | None = None,
+    max_lr_sh_sum_rad: float = 0.0,
 ) -> np.ndarray:
-    """Clip joint deltas to [lows, highs], cap |uk - th|, and enforce exact 4-bar pin distance <= max_pin_dist_m."""
+    """Clip joint deltas to [lows, highs], enforce 4-bar |uk-th| & pin-distance guards, and prevent dorsal L-R leg cross-collision."""
     q = np.clip(np.asarray(sim_deltas_rad, dtype=np.float32), lows, highs).copy()
     if max_link_diff_rad > 0.0:
         for th_i, uk_i in thigh_knee_pairs:
@@ -237,6 +292,32 @@ def clamp_sim_deltas_with_link_guard(
             )
             q[th_i] = th_new
             q[uk_i] = uk_new
+    if max_lr_sh_sum_rad > 0.0 and lr_shoulder_thigh_pairs:
+        for sh_l, sh_r, th_l, th_r, sgn in lr_shoulder_thigh_pairs:
+            min_th = min(float(q[th_l]), float(q[th_r]))
+            if min_th <= DORSAL_THIGH_RAMP_LO_RAD:
+                continue
+            out_l = sgn * float(q[sh_l])
+            out_r = sgn * float(q[sh_r])
+            lo_out_l = min(sgn * float(lows[sh_l]), sgn * float(highs[sh_l]))
+            hi_out_l = max(sgn * float(lows[sh_l]), sgn * float(highs[sh_l]))
+            lo_out_r = min(sgn * float(lows[sh_r]), sgn * float(highs[sh_r]))
+            hi_out_r = max(sgn * float(lows[sh_r]), sgn * float(highs[sh_r]))
+            max_unconstrained = hi_out_l + hi_out_r
+            ramp = min(1.0, (min_th - DORSAL_THIGH_RAMP_LO_RAD) / (DORSAL_THIGH_RAMP_HI_RAD - DORSAL_THIGH_RAMP_LO_RAD))
+            cap = (1.0 - ramp) * max_unconstrained + ramp * max_lr_sh_sum_rad
+            excess = (out_l + out_r) - cap
+            if excess > 0.0:
+                new_l = max(lo_out_l, out_l - 0.5 * excess)
+                new_r = max(lo_out_r, out_r - 0.5 * excess)
+                rem = (new_l + new_r) - cap
+                if rem > 1e-6:
+                    if new_l - lo_out_l > new_r - lo_out_r:
+                        new_l = max(lo_out_l, new_l - rem)
+                    else:
+                        new_r = max(lo_out_r, new_r - rem)
+                q[sh_l] = sgn * new_l
+                q[sh_r] = sgn * new_r
     return q
 
 SIGNS_OVERRIDE_PATH = Path(__file__).resolve().parent / "joint_signs.json"
@@ -273,6 +354,7 @@ class JointMapper:
     per_joint_limits_rad: Dict[str, Tuple[float, float]] | None = None
     max_link_diff_rad: float = 0.0  # Optional |upperknee - thigh| guard [rad] (0 = disabled)
     max_pin_dist_m: float = 0.0     # Optional 4-bar pin distance guard |P1(uk)-Kc(th)| [m] (0 = disabled)
+    max_lr_sh_sum_rad: float = 0.0  # Optional dorsal L-R shoulder sum cap at high thigh [rad] (0 = disabled)
 
     def __post_init__(self) -> None:
         if len(self.joint_names) != 12:
@@ -287,6 +369,7 @@ class JointMapper:
             self.joint_names, self.limits_rad, self.per_joint_limits_rad
         )
         self._thigh_knee_pairs = build_leg_thigh_knee_pairs(self.joint_names)
+        self._lr_sh_th_pairs = build_lr_shoulder_thigh_pairs(self.joint_names)
         self._prev_sim_deltas = np.zeros(12, dtype=np.float32)
 
     def reset(self) -> None:
@@ -300,10 +383,12 @@ class JointMapper:
             self._thigh_knee_pairs,
             self.max_link_diff_rad,
             self.max_pin_dist_m,
+            self._lr_sh_th_pairs,
+            self.max_lr_sh_sum_rad,
         )
 
     def sim_deltas_to_hw_angles(self, sim_deltas_rad: np.ndarray, apply_rate_limit: bool = True) -> np.ndarray:
-        """Clip, enforce optional 4-bar guards, rate-limit, apply sign mapping, and add calibrated neutral."""
+        """Clip, enforce optional 4-bar & dorsal L-R guards, rate-limit, apply sign mapping, and add calibrated neutral."""
         deltas = clamp_sim_deltas_with_link_guard(
             np.asarray(sim_deltas_rad, dtype=np.float32),
             self._lows,
@@ -311,6 +396,8 @@ class JointMapper:
             self._thigh_knee_pairs,
             self.max_link_diff_rad,
             self.max_pin_dist_m,
+            self._lr_sh_th_pairs,
+            self.max_lr_sh_sum_rad,
         )
         if apply_rate_limit and self.max_step_rad > 0.0:
             step = np.clip(deltas - self._prev_sim_deltas, -self.max_step_rad, self.max_step_rad)

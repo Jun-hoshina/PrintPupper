@@ -56,6 +56,11 @@ def _apply_common_constrained_rewards(cfg: PrintpupperRecoverEnvCfg) -> None:
         weight=-1.5,
         params={"asset_cfg": SceneEntityCfg("robot"), "min_upright": 0.75},
     )
+    cfg.rewards.lr_leg_clearance = RewTerm(
+        func=mdp.lr_leg_clearance_penalty,
+        weight=-8.0,
+        params={"asset_cfg": SceneEntityCfg("robot"), "min_dist_m": 0.060},
+    )
 
 
 ##

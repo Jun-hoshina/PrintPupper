@@ -552,6 +552,36 @@ def upside_down_diagonal_cancel_penalty(
     return gate * same_side_mismatch
 
 
+def lr_leg_clearance_penalty(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    min_dist_m: float = 0.060,
+) -> torch.Tensor:
+    """Penalize 3D proximity between left & right knees/calves (BL-BR and FL-FR) below `min_dist_m`.
+
+    Prevents dorsal cross-collision above the robot's back when both legs fold to high thigh angles
+    and swing outward (enabled_self_collisions=False would otherwise allow knees to pass through).
+    """
+    asset: Articulation = env.scene[asset_cfg.name]
+    cache_attr = "_pp_lr_calf_ids"
+    if not hasattr(env, cache_attr):
+        bnames = asset.body_names
+        pairs = []
+        for l_leg, r_leg in (("fl", "fr"), ("bl", "br")):
+            l_name, r_name = f"{l_leg}_calf_link_1", f"{r_leg}_calf_link_1"
+            if l_name in bnames and r_name in bnames:
+                pairs.append((bnames.index(l_name), bnames.index(r_name)))
+        setattr(env, cache_attr, pairs)
+    pairs = getattr(env, cache_attr)
+    pos_w = asset.data.body_pos_w
+    pen = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+    for l_id, r_id in pairs:
+        dist = torch.linalg.norm(pos_w[:, l_id, :] - pos_w[:, r_id, :], dim=-1)
+        viol = torch.clamp(min_dist_m - dist, min=0.0) / max(1e-4, min_dist_m)
+        pen = pen + viol * viol
+    return pen
+
+
 ##
 # Terminations
 ##

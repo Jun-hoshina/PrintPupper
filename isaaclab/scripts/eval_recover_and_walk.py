@@ -62,11 +62,13 @@ from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 
 from rl.joint_mapping import (
     DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD,
     DEFAULT_RECOVERY_MAX_PIN_DIST_M,
     RECOVERY_PER_JOINT_LIMITS_RAD,
     RECOVERY_SAFE_LIMITS_RAD,
     build_joint_limit_arrays,
     build_leg_thigh_knee_pairs,
+    build_lr_shoulder_thigh_pairs,
     clamp_sim_deltas_with_link_guard,
 )
 from rl.policy_numpy import NumpyMLPPolicy
@@ -315,6 +317,8 @@ def main() -> None:
     env_cfg.actions.joint_pos.max_delta_per_step = 0.0
     env_cfg.actions.joint_pos.clamp_to_joint_limits = False
     env_cfg.actions.joint_pos.max_link_diff_rad = 0.0
+    env_cfg.actions.joint_pos.max_pin_dist_m = 0.0
+    env_cfg.actions.joint_pos.max_lr_sh_sum_rad = 0.0
     env_cfg.actions.joint_pos.min_delay = 1
     env_cfg.actions.joint_pos.max_delay = 1
 
@@ -345,6 +349,7 @@ def main() -> None:
         rec_max_delta = deployed_algos[0].max_delta_per_step
     rec_lows, rec_highs = build_joint_limit_arrays(active_names, RECOVERY_SAFE_LIMITS_RAD, RECOVERY_PER_JOINT_LIMITS_RAD)
     rec_tk_pairs = build_leg_thigh_knee_pairs(active_names)
+    rec_lr_pairs = build_lr_shoulder_thigh_pairs(active_names)
 
     with ANCHORS_PATH.open("r", encoding="utf-8") as f:
         anchors = json.load(f)
@@ -500,6 +505,7 @@ def main() -> None:
                         rq_c = clamp_sim_deltas_with_link_guard(
                             raw_rec_q[i_e], rec_lows, rec_highs, rec_tk_pairs,
                             DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD, DEFAULT_RECOVERY_MAX_PIN_DIST_M,
+                            rec_lr_pairs, DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD,
                         )
                         t_q = rec_ema * rq_c + (1.0 - rec_ema) * filtered_q[i_e]
                         slew = float(algo_slew[i_e])
@@ -507,6 +513,7 @@ def main() -> None:
                         next_q[i_e] = clamp_sim_deltas_with_link_guard(
                             nq, rec_lows, rec_highs, rec_tk_pairs,
                             DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD, DEFAULT_RECOVERY_MAX_PIN_DIST_M,
+                            rec_lr_pairs, DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD,
                         )
 
                 m1 = phase == 1

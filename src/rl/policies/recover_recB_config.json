@@ -1,6 +1,6 @@
 {
   "task": "Printpupper-RecB-StrictLinkage-Play-v0",
-  "checkpoint": "/home/hoshina/PrintPupper/isaaclab/logs/rsl_rl/printpupper_recB_strict_linkage/2026-12-30_17-05-58_tensile_safe_v4/model_2695.pt",
+  "checkpoint": "/home/hoshina/PrintPupper/isaaclab/logs/rsl_rl/printpupper_recB_strict_linkage/2026-12-30_23-12-13_dorsal_safe_v5/model_3144.pt",
   "control_dt": 0.02,
   "control_hz": 50.0,
   "history_length": 10,

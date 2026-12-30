@@ -25,6 +25,7 @@ from rl.imu_adapter import (
 from rl.joint_mapping import (
     DEFAULT_CALIB_REF_ANGLES_RAD,
     DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD,
     DEFAULT_RECOVERY_MAX_PIN_DIST_M,
     DEFAULT_SAFE_LIMITS_RAD,
     DEFAULT_SIM_TO_HW_SIGNS,
@@ -32,7 +33,12 @@ from rl.joint_mapping import (
     RECOVERY_SAFE_LIMITS_RAD,
     WALK_PER_JOINT_LIMITS_RAD,
     JointMapper,
+    build_joint_limit_arrays,
+    build_leg_thigh_knee_pairs,
+    build_lr_shoulder_thigh_pairs,
+    clamp_sim_deltas_with_link_guard,
     compute_4bar_pin_distance_m,
+    compute_lr_knee_gap_m,
 )
 from rl.policy_numpy import NumpyMLPPolicy
 from rl.recovery_controller import (
@@ -297,65 +303,51 @@ class TestRecoveryControllers(unittest.TestCase):
         np.testing.assert_allclose(q, np.zeros(12, dtype=np.float32), atol=1e-5)
 
     def test_algo_early_upright_catch_aborts_kick(self) -> None:
-        """Reaching tilt < 38 deg & t >= 0.70 pre-unfolds FL; catch holds rear crouched (+0.55) until front < +0.35."""
+        """Reaching tilt < 35 deg enters 0.50 s low prone-crouch settle (+0.12,+0.85,+0.72) -> 1.00 s slow stand-up."""
         names = list(DEFAULT_SIM_TO_HW_SIGNS.keys())
         ctrl = AlgorithmicRecoveryController(names, speed_scale=1.0)
         ctrl.reset(np.array([0.0, 0.969, -0.247], dtype=np.float32))  # left side tilt=75.7 deg
-        for _ in range(36):  # 0.72 s of side push-up (now catches fast real lifts < 1.10s!)
+        for _ in range(36):  # 0.72 s of side push-up
             q, _ = ctrl.step(np.array([0.0, 0.969, -0.247], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
-        self.assertFalse(ctrl.pre_unfold_front)
         self.assertFalse(ctrl.catching_neutral)
 
-        # Cross tilt=34 deg -> pre-unfolds tucked FL early!
-        q_pre, _ = ctrl.step(np.array([0.0, 0.559, -0.829], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
-        self.assertTrue(ctrl.pre_unfold_front)
-        self.assertAlmostEqual(float(q_pre[names.index("fl_thigh_joint")]), 0.10, places=5)
-
-        # Reach upright (tilt=3.2 deg) while FL is still folded (+1.20 rad):
-        # rear legs (BL/BR) MUST stay crouched at +0.55 rad while FL is >= +0.35 rad!
-        q_folded = np.zeros(12, dtype=np.float32)
-        q_folded[names.index("fl_thigh_joint")] = 1.20
-        for _ in range(5):
-            q_catch, ready = ctrl.step(
-                np.array([0.0, 0.055, -0.998], dtype=np.float32),
+        # Cross tilt=34 deg -> enters symmetric prone-crouch settle (holds 0.50 s with ready=False)!
+        for _ in range(10):
+            q_crouch, ready = ctrl.step(
+                np.array([0.0, 0.559, -0.829], dtype=np.float32),
                 np.zeros(3, dtype=np.float32),
                 dt=0.02,
-                current_sim_deltas=q_folded,
             )
             self.assertTrue(ctrl.catching_neutral)
-            self.assertFalse(ctrl.front_deployed_in_catch)
             self.assertFalse(ready)
-            self.assertAlmostEqual(float(q_catch[names.index("bl_thigh_joint")]), 0.55, places=5)
-            self.assertLess(float(q_catch[names.index("fl_thigh_joint")]), -0.15)
+            self.assertAlmostEqual(float(q_crouch[names.index("fl_thigh_joint")]), 0.85, places=5)
+            self.assertAlmostEqual(float(q_crouch[names.index("bl_thigh_joint")]), 0.85, places=5)
+            self.assertAlmostEqual(float(q_crouch[names.index("bl_upperknee_joint")]), 0.72, places=5)
 
-        # Brief 0.20s landing bounce (tilt=60 deg) must NOT abort catching_neutral!
+        # Brief 0.20 s landing bounce (tilt=60 deg) must NOT abort catching_neutral!
         for _ in range(10):
             ctrl.step(
                 np.array([0.0, 0.866, -0.500], dtype=np.float32),
                 np.zeros(3, dtype=np.float32),
                 dt=0.02,
-                current_sim_deltas=q_folded,
             )
         self.assertTrue(ctrl.catching_neutral)
         self.assertEqual(ctrl.retry_count, 0)
 
-        # Once BOTH front legs deploy (< +0.35 rad), smoothly blends from brace to 0.0 neutral & signals ready!
-        q_front_ok = np.zeros(12, dtype=np.float32)
-        q_front_ok[names.index("fl_thigh_joint")] = 0.20
-        q_front_ok[names.index("fr_thigh_joint")] = 0.10
-        for _ in range(15):
+        # After 0.50 s hold + 1.00 s slow stand-up -> reaches 0.0 neutral & signals ready!
+        q_end = np.zeros(12, dtype=np.float32)
+        ready = False
+        for _ in range(60):
             q_end, ready = ctrl.step(
                 np.array([0.0, 0.0, -1.0], dtype=np.float32),
                 np.zeros(3, dtype=np.float32),
                 dt=0.02,
-                current_sim_deltas=q_front_ok,
             )
-        self.assertTrue(ctrl.front_deployed_in_catch)
         self.assertTrue(ready)
         np.testing.assert_allclose(q_end, np.zeros(12, dtype=np.float32), atol=1e-5)
 
     def test_recB_upside_down_anti_stall_breakout(self) -> None:
-        """Tilt > 145 deg for 1.5s MUST trigger same-side breakout EVEN WITH large |wx| rocking jitter!"""
+        """Tilt > 145 deg for 1.5s MUST trigger dorsal-safe same-side breakout EVEN WITH large |wx| rocking jitter!"""
         npz = POLICIES_DIR / "printpupper_recB_strict_linkage.npz"
         cfg = POLICIES_DIR / "recover_recB_config.json"
         ctrl = RLRecoveryController(npz, cfg)
@@ -370,10 +362,17 @@ class TestRecoveryControllers(unittest.TestCase):
         q_brk, ready = ctrl.step(g_up, np.array([2.5, 0.0, 0.0], dtype=np.float32), dt=0.02)
         self.assertEqual(ctrl.breakout_count, 1)
         self.assertFalse(ready)
-        # Verify same-side left push AND tensile-safe pin distance (<= 137 mm)!
+        # Verify same-side left push, tensile-safe pin distance (<= 137 mm), AND dorsal BL-BR / FL-FR clearance (>= 60 mm)!
         idx = {n: i for i, n in enumerate(ctrl.active_joint_names)}
         self.assertGreater(float(q_brk[idx["fl_shoulder_joint"]]), 1.0)
         self.assertLess(float(q_brk[idx["bl_shoulder_joint"]]), -1.0)
+        self.assertLessEqual(
+            float(-q_brk[idx["bl_shoulder_joint"]] - q_brk[idx["br_shoulder_joint"]]),
+            DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD + 1e-4,
+        )
+        flfr_m, blbr_m = compute_lr_knee_gap_m(q_brk, ctrl.active_joint_names)
+        self.assertGreaterEqual(blbr_m, 0.060)
+        self.assertGreaterEqual(flfr_m, 0.060)
         for leg in ("fl", "fr", "bl", "br"):
             d_m = compute_4bar_pin_distance_m(
                 float(q_brk[idx[f"{leg}_thigh_joint"]]), float(q_brk[idx[f"{leg}_upperknee_joint"]])
@@ -392,23 +391,67 @@ class TestRecoveryControllers(unittest.TestCase):
         self.assertTrue(ctrl.in_tip)
         initial_mirror = ctrl.mirror
 
+        # Verify static asymmetric tip pose obeys BL+BR <= 1.50 rad & >= 65 mm dorsal clearance!
+        flfr_m, blbr_m = compute_lr_knee_gap_m(ctrl.p_tip_l, names)
+        self.assertGreaterEqual(blbr_m, 0.065)
+        self.assertGreaterEqual(flfr_m, 0.065)
+
         # After 0.50 s still nearly flat upside-down (tilt=174 deg, gy=-0.09) -> must STAY in UPSIDE_TIP!
         for _ in range(25):
             ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.in_tip)
 
-        # After 1.35 s total stuck flat upside-down -> must flip mirror to rock the opposite way!
-        for _ in range(43):
+        # After 1.40 s total stuck flat upside-down -> must flip mirror to rock the opposite way!
+        for _ in range(45):
             ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.in_tip)
         self.assertGreaterEqual(ctrl.tip_rock_flips, 1)
         self.assertNotEqual(ctrl.mirror, initial_mirror)
 
-        # Once chassis genuinely rolls onto the left side (gy=+0.99, tilt=95 deg) -> exit UPSIDE_TIP & lock mirror=False!
-        for _ in range(35):
-            ctrl.step(np.array([0.0, 0.996, 0.087], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        # Once chassis genuinely rolls onto the left side (gy=+0.999, tilt=88 deg) -> exit UPSIDE_TIP & lock mirror=False!
+        for _ in range(45):
+            ctrl.step(np.array([0.0, 0.999, -0.035], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertFalse(ctrl.in_tip)
         self.assertFalse(ctrl.mirror)
+
+    def test_dorsal_lr_shoulder_collision_guard(self) -> None:
+        """At high thigh (>=0.80 rad), BL-BR and FL-FR outward shoulder sums MUST be capped <= 1.50 rad (>=55 mm knee gap)."""
+        names = list(DEFAULT_SIM_TO_HW_SIGNS.keys())
+        lows, highs = build_joint_limit_arrays(names, RECOVERY_SAFE_LIMITS_RAD, RECOVERY_PER_JOINT_LIMITS_RAD)
+        tk_pairs = build_leg_thigh_knee_pairs(names)
+        lr_pairs = build_lr_shoulder_thigh_pairs(names)
+        idx = {n: i for i, n in enumerate(names)}
+
+        # Case 1: Symmetric worst-case dorsal collision (both BL & BR and FL & FR wide open +1.45 at th=+1.55)
+        q_bad = np.zeros(12, dtype=np.float32)
+        q_bad[idx["fl_shoulder_joint"]] = +1.45
+        q_bad[idx["fr_shoulder_joint"]] = +1.45
+        q_bad[idx["bl_shoulder_joint"]] = -1.45
+        q_bad[idx["br_shoulder_joint"]] = -1.45
+        for leg in ("fl", "fr", "bl", "br"):
+            q_bad[idx[f"{leg}_thigh_joint"]] = +1.55
+            q_bad[idx[f"{leg}_upperknee_joint"]] = +1.80
+        q_safe = clamp_sim_deltas_with_link_guard(
+            q_bad, lows, highs, tk_pairs, DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD, DEFAULT_RECOVERY_MAX_PIN_DIST_M,
+            lr_pairs, DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD,
+        )
+        self.assertLessEqual(float(q_safe[idx["fl_shoulder_joint"]] + q_safe[idx["fr_shoulder_joint"]]), 1.5001)
+        self.assertLessEqual(float(-q_safe[idx["bl_shoulder_joint"]] - q_safe[idx["br_shoulder_joint"]]), 1.5001)
+        flfr_m, blbr_m = compute_lr_knee_gap_m(q_safe, names)
+        self.assertGreaterEqual(flfr_m, 0.055)
+        self.assertGreaterEqual(blbr_m, 0.055)
+
+        # Case 2: Low thigh (th=+0.20 rad -> knees below shoulder axis) must NOT unnecessarily cap outward shoulders!
+        q_low = q_bad.copy()
+        for leg in ("fl", "fr", "bl", "br"):
+            q_low[idx[f"{leg}_thigh_joint"]] = +0.20
+            q_low[idx[f"{leg}_upperknee_joint"]] = +0.20
+        q_low_out = clamp_sim_deltas_with_link_guard(
+            q_low, lows, highs, tk_pairs, DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD, DEFAULT_RECOVERY_MAX_PIN_DIST_M,
+            lr_pairs, DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD,
+        )
+        self.assertAlmostEqual(float(-q_low_out[idx["bl_shoulder_joint"]]), 1.45, places=4)
+        self.assertAlmostEqual(float(-q_low_out[idx["br_shoulder_joint"]]), 1.45, places=4)
 
     def test_recB_anti_windup_and_link_diff_guard(self) -> None:
         """Supervisor must never allow filtered_q to wind up past physical limits or violate |uk - th| <= 0.50 rad."""

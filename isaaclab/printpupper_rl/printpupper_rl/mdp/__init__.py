@@ -16,6 +16,7 @@ from .recovery import (  # noqa: F401
     closed_loop_stretch_penalty,
     feet_down_no_trunk_reward,
     linkage_transmission_penalty,
+    lr_leg_clearance_penalty,
     max_upright_progress_reward,
     non_foot_contact_penalty,
     passive_joint_angle_penalty,
