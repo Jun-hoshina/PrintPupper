@@ -39,6 +39,7 @@ from HardwareInterface import HardwareInterface
 from rl.imu_adapter import MockIMUAdapter, PrintPupperIMUAdapter
 from rl.joint_mapping import (
     DEFAULT_CALIB_REF_ANGLES_RAD,
+    DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
     DEFAULT_SAFE_LIMITS_RAD,
     RECOVERY_PER_JOINT_LIMITS_RAD,
     RECOVERY_SAFE_LIMITS_RAD,
@@ -97,6 +98,55 @@ def widen_pwm_window_for_recovery(hw: HardwareInterface) -> tuple[int, int]:
     return int(hw.servo_params.pwm_usec_min), int(hw.servo_params.pwm_usec_max)
 
 
+def safe_unwind_before_deactivate(
+    hw: HardwareInterface,
+    mapper: JointMapper,
+    start_sim_deltas: np.ndarray,
+    duration_s: float = 0.75,
+    dt: float = 0.02,
+    skip_sleep: bool = False,
+) -> np.ndarray:
+    """Smoothly relax all 12 joints to low-stress neutral (0 rad, uk==th==0) before PWM off.
+
+    DS3235 digital servos continue holding their last commanded angle after PWM drops to 0 V
+    until power is removed. Leaving a servo at an extreme recovery angle (+1.80 rad) or large
+    4-bar linkage spread (|uk - th| > 30 deg) causes stall overheating. Unwinding gently to
+    neutral (0.0 rad) first minimizes linkage stress and holding current.
+    """
+    q0 = np.asarray(start_sim_deltas, dtype=np.float32).reshape(12).copy()
+    if float(np.max(np.abs(q0))) < 0.05 or duration_s <= 0.0:
+        return q0
+    n_steps = max(2, int(round(duration_s / max(1e-3, dt))))
+    print(
+        f"[RL] DS3235 thermal guard: unwinding joints to low-stress neutral over {duration_s:.2f}s "
+        "(press Ctrl+C again to skip)...",
+        flush=True,
+    )
+    prev_handler = signal.getsignal(signal.SIGINT)
+    abort = {"flag": False}
+
+    def _abort_unwind(sig, frame) -> None:
+        del sig, frame
+        abort["flag"] = True
+
+    signal.signal(signal.SIGINT, _abort_unwind)
+    last_q = q0
+    try:
+        for i in range(1, n_steps + 1):
+            if abort["flag"]:
+                print("[RL] Unwind interrupted by second Ctrl+C.", flush=True)
+                break
+            alpha = i / float(n_steps)
+            last_q = ((1.0 - alpha) * q0).astype(np.float32)
+            hw_angles = mapper.sim_deltas_to_hw_angles(last_q, apply_rate_limit=False)
+            hw.send_servo_commands(hw_angles)
+            if not skip_sleep:
+                time.sleep(dt)
+    finally:
+        signal.signal(signal.SIGINT, prev_handler)
+    return last_q
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run exported PrintPupper Sim2Real RL policy on Pi 5.")
     parser.add_argument(
@@ -145,7 +195,19 @@ def main() -> int:
         "--max-recover-secs",
         type=float,
         default=8.0,
-        help="Safety timeout [s] for a single recovery attempt before E-STOP.",
+        help="Safety timeout [s] for a single recovery attempt before safe unwind & stop.",
+    )
+    parser.add_argument(
+        "--max-link-diff-deg",
+        type=float,
+        default=round(math.degrees(DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD), 1),
+        help="Max allowed |upperknee - thigh| spread [deg] during recovery (default 28.6 deg = 0.50 rad).",
+    )
+    parser.add_argument(
+        "--unwind-s",
+        type=float,
+        default=0.75,
+        help="Duration [s] to relax joints to neutral before PWM off (DS3235 thermal protection).",
     )
     parser.add_argument("--vx", type=float, default=0.0, help="Initial forward velocity command [m/s].")
     parser.add_argument("--vy", type=float, default=0.0, help="Initial lateral velocity command [m/s].")
@@ -198,13 +260,15 @@ def main() -> int:
     )
 
     recover_enabled = args.recover != "none"
+    max_link_diff_rad = math.radians(max(5.0, float(args.max_link_diff_deg)))
     recover_mapper: JointMapper | None = None
     supervisor: RecoverySupervisor | None = None
     if recover_enabled:
         pmin, pmax = widen_pwm_window_for_recovery(hw)
         print(
             f"[RL] Fall recovery enabled: mode={args.recover} | recover_only={args.recover_only} | "
-            f"speed={args.recover_speed:.2f} | PWM clamp=[{pmin}, {pmax}] us"
+            f"speed={args.recover_speed:.2f} | max_link_diff={args.max_link_diff_deg:.1f}deg | "
+            f"PWM clamp=[{pmin}, {pmax}] us"
         )
         recover_mapper = JointMapper(
             joint_names=joint_names,
@@ -213,6 +277,7 @@ def main() -> int:
             limits_rad=RECOVERY_SAFE_LIMITS_RAD,
             per_joint_limits_rad=RECOVERY_PER_JOINT_LIMITS_RAD,
             max_step_rad=0.15,
+            max_link_diff_rad=max_link_diff_rad,
         )
         if args.recover == "algo":
             rec_ctrl = AlgorithmicRecoveryController(joint_names, speed_scale=args.recover_speed)
@@ -227,6 +292,7 @@ def main() -> int:
             controller=rec_ctrl,
             recover_only=args.recover_only,
             max_recover_s=args.max_recover_secs,
+            max_link_diff_rad=max_link_diff_rad,
         )
 
     imu = MockIMUAdapter() if args.mock_imu else PrintPupperIMUAdapter(calibrate=False)
@@ -282,6 +348,7 @@ def main() -> int:
         rec_hint = ", R=manual recover" if recover_enabled else ""
         print(f"[RL] Keyboard: W/S=vx, A/D=vy, Q/E=yaw, SPACE=zero cmd{rec_hint}, X/ESC=E-STOP")
 
+    servos_energized = False
     try:
         # 1. Inspect initial pose & perform safe soft-start
         init_reading = imu.read()
@@ -305,6 +372,7 @@ def main() -> int:
         else:
             neutral_hw = walk_mapper.sim_deltas_to_hw_angles(np.zeros(12, dtype=np.float32), apply_rate_limit=False)
             hw.send_servo_commands(neutral_hw)
+            servos_energized = True
             if args.soft_start_s > 0.0:
                 t_soft_end = time.monotonic() + args.soft_start_s
                 while not stop["flag"] and time.monotonic() < t_soft_end:
@@ -396,6 +464,7 @@ def main() -> int:
                         active_mapper = recover_mapper if (res.use_recovery_limits and recover_mapper is not None) else walk_mapper
                         hw_angles = active_mapper.sim_deltas_to_hw_angles(filtered_sim_deltas, apply_rate_limit=False)
                         hw.send_servo_commands(hw_angles)
+                        servos_energized = True
                         log_action = filtered_sim_deltas
                         infer_ms = (time.perf_counter() - t_inf0) * 1000.0
                         infer_ms_accum += infer_ms
@@ -433,6 +502,7 @@ def main() -> int:
                         filtered_sim_deltas = target_deltas
                     hw_angles = walk_mapper.sim_deltas_to_hw_angles(filtered_sim_deltas, apply_rate_limit=False)
                     hw.send_servo_commands(hw_angles)
+                    servos_energized = True
                     last_action = clipped_action
                     log_action = clipped_action
                     walk_step_count += 1
@@ -462,7 +532,17 @@ def main() -> int:
                 if sleep_s > 0.0:
                     time.sleep(sleep_s)
     finally:
-        print(f"\n[RL] Stopping ({stop['reason']}). Deactivating servos...")
+        print(f"\n[RL] Stopping ({stop['reason']}).")
+        if servos_energized and args.unwind_s > 0.0:
+            unwind_mapper = recover_mapper if recover_mapper is not None else walk_mapper
+            safe_unwind_before_deactivate(
+                hw=hw,
+                mapper=unwind_mapper,
+                start_sim_deltas=filtered_sim_deltas,
+                duration_s=args.unwind_s,
+                dt=control_dt,
+            )
+        print("[RL] Deactivating servos...")
         hw.deactivate()
         if hasattr(hw.pigpio, "stop"):
             hw.pigpio.stop()

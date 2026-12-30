@@ -153,7 +153,7 @@ class RecoverEventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
-            "mass_distribution_params": (-0.15, 0.20),
+            "mass_distribution_params": (-0.15, 0.25),
             "operation": "add",
             "recompute_inertia": False,
         },
@@ -164,7 +164,8 @@ class RecoverEventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
-            "com_range": {"x": (-0.015, 0.015), "y": (-0.010, 0.010), "z": (-0.010, 0.010)},
+            # Wider +Z / -X / +-Y range reflects real Pi 5 + heatsink + top electronics box
+            "com_range": {"x": (-0.020, 0.015), "y": (-0.015, 0.015), "z": (-0.010, 0.030)},
         },
     )
 

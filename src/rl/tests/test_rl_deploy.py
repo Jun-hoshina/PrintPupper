@@ -36,7 +36,7 @@ from rl.recovery_controller import (
     RecoverySupervisor,
     RLRecoveryController,
 )
-from rl.run_rl_policy import TermMajorHistoryBuffer, widen_pwm_window_for_recovery
+from rl.run_rl_policy import TermMajorHistoryBuffer, safe_unwind_before_deactivate, widen_pwm_window_for_recovery
 
 POLICIES_DIR = Path(__file__).resolve().parents[1] / "policies"
 
@@ -263,16 +263,130 @@ class TestRecoveryControllers(unittest.TestCase):
         # Right side down (gy < 0) -> mirror = True
         ctrl.reset(np.array([0.0, -1.0, 0.0], dtype=np.float32))
         self.assertTrue(ctrl.mirror)
-        # Upside-down -> enters UPSIDE_TIP, then finishes schedule at neutral (0.0 rad)
+        # Upside-down -> enters UPSIDE_TIP, waits for IMU-confirmed roll (|gy| > 0.25 & tilt < 150),
+        # then finishes schedule at neutral (0.0 rad)
         ctrl.reset(np.array([0.0, 0.05, 0.998], dtype=np.float32))
         self.assertTrue(ctrl.in_tip)
         q = np.zeros(12, dtype=np.float32)
         ready = False
-        for step in range(150):
-            g = np.array([0.0, 0.0, 1.0 if step < 25 else -1.0], dtype=np.float32)
+        for step in range(180):
+            if step < 25:
+                g = np.array([0.0, 0.05, 0.998], dtype=np.float32)      # still on back
+            elif step < 40:
+                g = np.array([0.0, 0.55, 0.835], dtype=np.float32)      # rolled onto left side (tilt ~146 deg)
+            else:
+                g = np.array([0.0, 0.0, -1.0], dtype=np.float32)        # upright
             q, ready = ctrl.step(g, np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ready)
         np.testing.assert_allclose(q, np.zeros(12, dtype=np.float32), atol=1e-5)
+
+    def test_algo_early_upright_catch_aborts_kick(self) -> None:
+        """Reaching tilt < 25 deg during push-up (like real Pi 5 t=1.28s, tilt=3.2 deg) must immediately unfold FL to 0."""
+        names = list(DEFAULT_SIM_TO_HW_SIGNS.keys())
+        ctrl = AlgorithmicRecoveryController(names, speed_scale=1.0)
+        ctrl.reset(np.array([0.0, 0.969, -0.247], dtype=np.float32))  # left side tilt=75.7 deg
+        for _ in range(60):  # 1.20 s of side push-up
+            q, _ = ctrl.step(np.array([0.0, 0.969, -0.247], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertFalse(ctrl.catching_neutral)
+        # Suddenly reach upright (tilt=3.2 deg) -> must immediately switch to neutral catch (all zeros)!
+        q_catch, ready = ctrl.step(np.array([0.0, 0.055, -0.998], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertTrue(ctrl.catching_neutral)
+        self.assertTrue(ready)
+        np.testing.assert_allclose(q_catch, np.zeros(12, dtype=np.float32), atol=1e-6)
+
+    def test_algo_upside_tip_waits_for_imu_roll_and_rocks(self) -> None:
+        """UPSIDE_TIP must NOT exit early at 0.42s on noise (gy=-0.09, tilt=174 deg); must rock & lock true roll side."""
+        names = list(DEFAULT_SIM_TO_HW_SIGNS.keys())
+        ctrl = AlgorithmicRecoveryController(names, speed_scale=1.0)
+        ctrl.reset(np.array([0.0, -0.09, 0.995], dtype=np.float32))
+        self.assertTrue(ctrl.in_tip)
+        initial_mirror = ctrl.mirror
+
+        # After 0.50 s still nearly flat upside-down (tilt=174 deg, gy=-0.09) -> must STAY in UPSIDE_TIP!
+        for _ in range(25):
+            ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertTrue(ctrl.in_tip)
+
+        # After 1.15 s total stuck flat upside-down -> must flip mirror to rock the opposite way!
+        for _ in range(35):
+            ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertTrue(ctrl.in_tip)
+        self.assertGreaterEqual(ctrl.tip_rock_flips, 1)
+        self.assertNotEqual(ctrl.mirror, initial_mirror)
+
+        # Once chassis genuinely rolls left (gy=+0.52, tilt=146 deg) after >=0.35s in rock phase -> lock mirror=False!
+        for _ in range(20):
+            ctrl.step(np.array([0.0, 0.52, 0.854], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertFalse(ctrl.in_tip)
+        self.assertFalse(ctrl.mirror)
+
+    def test_recB_anti_windup_and_link_diff_guard(self) -> None:
+        """Supervisor must never allow filtered_q to wind up past physical limits or violate |uk - th| <= 0.50 rad."""
+        names = list(DEFAULT_SIM_TO_HW_SIGNS.keys())
+
+        class _SaturatedDummyController:
+            active_joint_names = names
+            ema_alpha = 0.40
+            max_delta_per_step = 0.09
+
+            def __init__(self) -> None:
+                self.target = np.full(12, 10.0, dtype=np.float32)
+
+            def reset(self, g) -> None:
+                del g
+
+            def current_max_delta(self) -> float:
+                return self.max_delta_per_step
+
+            def step(self, g, w, dt=0.02):
+                del g, w, dt
+                return self.target.copy(), False
+
+        dummy = _SaturatedDummyController()
+        sup = RecoverySupervisor(dummy, recover_only=True, max_recover_s=20.0, max_link_diff_rad=0.50)
+        sup.initialize(np.array([0.0, 0.0, 1.0], dtype=np.float32))
+        cur_q = np.zeros(12, dtype=np.float32)
+        # Drive +10.0 rad everywhere for 100 steps (2.0s) -> must stay strictly within physical limits!
+        for _ in range(100):
+            res = sup.step(np.array([0.0, 0.0, 1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), cur_q, dt=0.02)
+            cur_q = res.sim_deltas_rad
+        self.assertLessEqual(float(np.max(cur_q)), 1.8001)
+        self.assertGreaterEqual(float(np.min(cur_q)), -1.6501)
+        # Now reverse command to 0.0 -> must respond IMMEDIATELY on the very next step (zero windup lag!)
+        q_before = cur_q.copy()
+        dummy.target = np.zeros(12, dtype=np.float32)
+        res_rev = sup.step(np.array([0.0, 0.0, 1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), cur_q, dt=0.02)
+        self.assertTrue(np.all(res_rev.sim_deltas_rad < q_before - 0.01))
+
+        # Test link-diff guard: drive thigh=-1.0, upperknee=+1.5 -> |uk - th| must be <= 0.50 rad
+        th_i = names.index("bl_thigh_joint")
+        uk_i = names.index("bl_upperknee_joint")
+        dummy.target = np.zeros(12, dtype=np.float32)
+        dummy.target[th_i] = -1.0
+        dummy.target[uk_i] = +1.5
+        for _ in range(30):
+            res_l = sup.step(np.array([0.0, 0.0, 1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), cur_q, dt=0.02)
+            cur_q = res_l.sim_deltas_rad
+            self.assertLessEqual(abs(float(cur_q[uk_i] - cur_q[th_i])), 0.5005)
+
+    def test_safe_unwind_before_deactivate_relaxes_to_neutral(self) -> None:
+        os.environ["PRINTPUPPER_PWM_BACKEND"] = "dummy"
+        from Config import Configuration
+        from HardwareInterface import HardwareInterface
+
+        hw = HardwareInterface(Configuration())
+        mapper = JointMapper(
+            joint_names=list(DEFAULT_SIM_TO_HW_SIGNS.keys()),
+            neutral_angles_rad=DEFAULT_CALIB_REF_ANGLES_RAD,
+            sim_to_hw_signs=DEFAULT_SIM_TO_HW_SIGNS,
+            limits_rad=RECOVERY_SAFE_LIMITS_RAD,
+            per_joint_limits_rad=RECOVERY_PER_JOINT_LIMITS_RAD,
+            max_link_diff_rad=0.50,
+        )
+        stressed_q = np.full(12, 1.75, dtype=np.float32)
+        end_q = safe_unwind_before_deactivate(hw, mapper, stressed_q, duration_s=0.40, dt=0.02, skip_sleep=True)
+        np.testing.assert_allclose(end_q, np.zeros(12, dtype=np.float32), atol=1e-5)
+        hw.close()
 
     def test_rl_recB_controller_loads_exported_policy(self) -> None:
         npz = POLICIES_DIR / "printpupper_recB_strict_linkage.npz"
@@ -299,12 +413,17 @@ class TestRecoveryControllers(unittest.TestCase):
         self.assertTrue(sup.initialize(np.array([0.0, 0.0, 1.0], dtype=np.float32)))
         self.assertEqual(sup.state, RecoverySupervisor.STATE_RECOVER)
 
-        # Simulate rolling upright & completing schedule -> BLEND_NEUTRAL -> STAND_PAUSE -> WALK
+        # Simulate rolling onto left side then upright -> BLEND_NEUTRAL -> STAND_PAUSE -> WALK
         entered_blend = False
         entered_walk = False
         cur_q = np.zeros(12, dtype=np.float32)
         for step in range(250):
-            g = np.array([0.0, 0.0, 1.0 if step < 25 else -1.0], dtype=np.float32)
+            if step < 25:
+                g = np.array([0.0, 0.05, 0.998], dtype=np.float32)
+            elif step < 45:
+                g = np.array([0.0, 0.55, 0.835], dtype=np.float32)
+            else:
+                g = np.array([0.0, 0.0, -1.0], dtype=np.float32)
             res = sup.step(g, np.zeros(3, dtype=np.float32), cur_q, dt=0.02)
             self.assertFalse(res.timed_out)
             if res.sim_deltas_rad is not None:

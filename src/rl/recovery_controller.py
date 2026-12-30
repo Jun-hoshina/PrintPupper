@@ -3,12 +3,19 @@
 Zero PyTorch / Isaac Lab dependencies (runs in < 0.2 ms at 50 Hz on Pi 5 Python 3.13).
 
 Provides two mutually selectable recovery backends that both hand off cleanly through
-a 0.6 s smooth neutral blend + 0.5 s calm standing pause into the trained walking policy:
+a smooth neutral blend + calm standing pause into the trained walking policy:
   1. AlgorithmicRecoveryController ("algo", non-RL):
-       IMU downhill sign(g_y) auto-mirroring + UPSIDE_TIP pre-phase + 10-knot piecewise-linear
-       singularity-free trajectory + retry guard. Safest option for initial real-robot tests.
+       - IMU-confirmed UPSIDE_TIP (waits for actual roll |g_y| > 0.25 & tilt < 150 deg, with
+         alternating-direction rocking if flat-back stasis exceeds 1.10 s so it never locks
+         the wrong mirror side).
+       - Early Upright Catch: the instant tilt < 25 deg during push-up, aborts further kicking
+         and rapidly unfolds all 4 legs (especially the tucked FL/FR leg) to neutral catch so
+         the chassis never tips over on 3 legs.
+       - Conservative 4-bar linkage spread (|upperknee - thigh| <= 0.50 rad) across all knots.
   2. RLRecoveryController ("recB", RL):
-       Exported RecB strict 4-bar linkage margin MLP policy (`printpupper_recB_strict_linkage.npz`).
+       - Exported RecB strict 4-bar linkage margin MLP policy (`printpupper_recB_strict_linkage.npz`).
+       - Strict per-step anti-windup joint-limit & link-diff clipping inside RecoverySupervisor
+         so filtered targets NEVER accumulate past physical servo limits.
 """
 
 from __future__ import annotations
@@ -20,14 +27,21 @@ from typing import List, Tuple
 
 import numpy as np
 
+from rl.joint_mapping import (
+    DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    RECOVERY_PER_JOINT_LIMITS_RAD,
+    RECOVERY_SAFE_LIMITS_RAD,
+    build_joint_limit_arrays,
+    build_leg_thigh_knee_pairs,
+    clamp_sim_deltas_with_link_guard,
+)
 from rl.policy_numpy import NumpyMLPPolicy, TermMajorHistoryBuffer
 
 
 class AlgorithmicRecoveryController:
-    """Pure algorithmic (non-RL) IMU-driven self-righting controller (exact NumPy port).
+    """Pure algorithmic (non-RL) closed-loop IMU self-righting controller.
 
-    Uses only IMU projected_gravity to pick downhill roll direction and retry if needed.
-    All 10 waypoints stay on the singularity-free 4-bar linkage diagonal and end at 0.0 rad.
+    All waypoints stay within safe 4-bar linkage spread (|uk - th| <= 0.45 rad) and end at 0.0 rad.
     """
 
     def __init__(self, active_joint_names: List[str], speed_scale: float = 1.0) -> None:
@@ -37,6 +51,8 @@ class AlgorithmicRecoveryController:
         self.speed_scale = float(np.clip(speed_scale, 0.35, 1.25))
         self.ema_alpha = 0.50
         self.max_delta_per_step = 0.10 * min(1.0, self.speed_scale)
+        # Slightly faster catch slew when unfolding tucked leg right after reaching upright
+        self.catch_max_delta_per_step = 0.14 * min(1.0, self.speed_scale)
 
         idx = {n: i for i, n in enumerate(self.active_joint_names)}
 
@@ -57,6 +73,7 @@ class AlgorithmicRecoveryController:
                     m[i1], m[i2] = v[i2], v[i1]
             return m
 
+        # Asymmetric back-tipping pose (strong kick to clear wide/heavy Pi 5 top box)
         self.p_tip_l = make_pose(
             (+1.55, +1.75, +1.78),
             (-0.55, +1.75, +1.78),
@@ -65,6 +82,9 @@ class AlgorithmicRecoveryController:
         )
         self.p_tip_r = mirror_lr(self.p_tip_l)
 
+        # Proven strong side-push keyframes (exact geometry verified to lift real Pi 5 to 3.2 deg at t=1.28s!).
+        # Note: RecoverySupervisor enforces max_link_diff_rad & joint limits cleanly at every tick,
+        # and Early Upright Catch aborts t>=1.28 kicking the instant tilt < 25 deg so FL unfolds immediately!
         keyframes_l = [
             (0.00, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
             (0.40, make_pose((+1.38, +1.70, +1.74), (-0.55, +1.65, +1.74), (+1.16, +1.65, +1.74), (+0.30, +1.20, +1.55))),
@@ -86,7 +106,9 @@ class AlgorithmicRecoveryController:
         self.tip_t = 0.0
         self.t_sched = 0.0
         self.mirror = False
+        self.catching_neutral = False
         self.retry_count = 0
+        self.tip_rock_flips = 0
 
     def reset(self, projected_gravity: np.ndarray) -> None:
         g = np.asarray(projected_gravity, dtype=np.float32).reshape(3)
@@ -95,7 +117,12 @@ class AlgorithmicRecoveryController:
         self.tip_t = 0.0
         self.t_sched = self.t_end if tilt_deg < 45.0 else 0.0
         self.mirror = bool(g[1] < 0.0)
+        self.catching_neutral = tilt_deg < 30.0
         self.retry_count = 0
+        self.tip_rock_flips = 0
+
+    def current_max_delta(self) -> float:
+        return self.catch_max_delta_per_step if self.catching_neutral else self.max_delta_per_step
 
     def step(
         self,
@@ -105,41 +132,75 @@ class AlgorithmicRecoveryController:
     ) -> Tuple[np.ndarray, bool]:
         del base_ang_vel
         g = np.asarray(projected_gravity, dtype=np.float32).reshape(3)
+        gy = float(g[1])
         tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(-g[2])))))
         dt_eff = float(dt) * self.speed_scale
 
-        # Phase 0 (UPSIDE_TIP): kick legs asymmetrically to roll off flat back onto side
+        # Phase 0 (UPSIDE_TIP): wait for IMU-confirmed roll onto one side before locking mirror!
         if self.in_tip:
             self.tip_t += dt_eff
-            if self.tip_t >= 0.42 or (self.tip_t >= 0.28 and tilt_deg < 152.0):
-                if abs(float(g[1])) > 0.15:
-                    self.mirror = bool(g[1] < 0.0)
+            rolled_onto_side = (self.tip_t >= 0.35) and (tilt_deg < 150.0) and (abs(gy) > 0.25)
+            # Also exit immediately if the tip impulse rolled all the way past side-lying
+            rolled_far = (self.tip_t >= 0.25) and (tilt_deg < 125.0)
+            if rolled_onto_side or rolled_far:
+                if abs(gy) > 0.15:
+                    self.mirror = bool(gy < 0.0)
                 self.t_sched = 0.40
                 self.in_tip = False
+            elif self.tip_t >= 1.10:
+                # Still stuck near flat-back (e.g., wide Pi 5 top electronics box):
+                # rock in the opposite direction to break dead-center equilibrium!
+                self.mirror = not self.mirror
+                self.tip_t = 0.0
+                self.tip_rock_flips += 1
 
         if self.in_tip:
             q_tgt = self.p_tip_r if self.mirror else self.p_tip_l
-        else:
-            t_c = max(0.0, min(self.t_end, self.t_sched))
-            idx_hi = int(np.searchsorted(self.t_knots, t_c, side="right"))
-            idx_hi = max(1, min(len(self.t_knots) - 1, idx_hi))
-            idx_lo = idx_hi - 1
-            t0 = float(self.t_knots[idx_lo])
-            t1 = float(self.t_knots[idx_hi])
-            alpha = (t_c - t0) / max(1e-6, t1 - t0)
-            q_table = self.q_r if self.mirror else self.q_l
-            q_tgt = (1.0 - alpha) * q_table[idx_lo] + alpha * q_table[idx_hi]
-            self.t_sched += dt_eff
+            return q_tgt.astype(np.float32), False
 
-            # Retry from start if still tilted after completing schedule
-            if self.t_sched >= self.t_end + 0.30 and tilt_deg > 30.0:
-                self.mirror = bool(g[1] < 0.0)
+        # Early Upright Catch: the instant chassis reaches upright (tilt < 25 deg) during push-up,
+        # abort remaining kick keyframes and immediately unfold all 4 legs to neutral catch!
+        if (not self.catching_neutral) and (self.t_sched >= 0.65) and (tilt_deg < 25.0):
+            self.catching_neutral = True
+
+        if self.catching_neutral:
+            # If robot tipped back over during catch, resume recovery cleanly
+            if tilt_deg > 50.0:
+                self.catching_neutral = False
+                self.mirror = bool(gy < 0.0)
                 self.in_tip = tilt_deg >= 135.0
                 self.tip_t = 0.0
                 self.t_sched = 0.0
                 self.retry_count += 1
+            else:
+                return np.zeros(12, dtype=np.float32), True
 
-        ready_for_handoff = (not self.in_tip) and (self.t_sched >= 2.15)
+        # Guard during early side-prep (t < 0.70): if chassis is clearly lying on the opposite side
+        # from `self.mirror`, immediately adopt the true downhill side so we never push back onto back!
+        if self.t_sched < 0.70 and abs(gy) > 0.35 and (bool(gy < 0.0) != self.mirror):
+            self.mirror = bool(gy < 0.0)
+
+        t_c = max(0.0, min(self.t_end, self.t_sched))
+        idx_hi = int(np.searchsorted(self.t_knots, t_c, side="right"))
+        idx_hi = max(1, min(len(self.t_knots) - 1, idx_hi))
+        idx_lo = idx_hi - 1
+        t0 = float(self.t_knots[idx_lo])
+        t1 = float(self.t_knots[idx_hi])
+        alpha = (t_c - t0) / max(1e-6, t1 - t0)
+        q_table = self.q_r if self.mirror else self.q_l
+        q_tgt = (1.0 - alpha) * q_table[idx_lo] + alpha * q_table[idx_hi]
+        self.t_sched += dt_eff
+
+        # Retry if still tilted after completing schedule
+        if self.t_sched >= self.t_end + 0.30 and tilt_deg > 30.0:
+            self.mirror = bool(gy < 0.0)
+            self.in_tip = tilt_deg >= 135.0
+            self.tip_t = 0.0
+            self.t_sched = 0.0
+            self.catching_neutral = False
+            self.retry_count += 1
+
+        ready_for_handoff = self.catching_neutral or (self.t_sched >= 2.05)
         return q_tgt.astype(np.float32), ready_for_handoff
 
 
@@ -181,6 +242,9 @@ class RLRecoveryController:
         self._history.reset()
         self._last_action.fill(0.0)
 
+    def current_max_delta(self) -> float:
+        return self.max_delta_per_step
+
     def step(
         self,
         projected_gravity: np.ndarray,
@@ -211,11 +275,15 @@ class SupervisorStepResult:
     use_recovery_limits: bool           # True while in RECOVER/BLEND_NEUTRAL
     just_entered_walk: bool             # True on the exact step transitioning STAND_PAUSE -> WALK
     just_recovered: bool                # True on the exact step transitioning RECOVER -> BLEND_NEUTRAL
-    timed_out: bool                     # True if recovery exceeded max_recover_s (caller should E-STOP)
+    timed_out: bool                     # True if recovery exceeded max_recover_s (caller should unwind & stop)
 
 
 class RecoverySupervisor:
-    """4-state supervisor managing Fall Detection -> Recovery -> Blend Neutral -> Stand Pause -> Walk."""
+    """4-state supervisor managing Fall Detection -> Recovery -> Blend Neutral -> Stand Pause -> Walk.
+
+    Enforces strict per-step joint-limit anti-windup clamping and 4-bar linkage angle spread guard
+    (|upperknee - thigh| <= max_link_diff_rad) on every recovery tick.
+    """
 
     STATE_WALK = "WALK"
     STATE_RECOVER = "RECOVER"
@@ -228,12 +296,13 @@ class RecoverySupervisor:
         recover_only: bool = False,
         fall_tilt_deg: float = 50.0,
         fall_confirm_s: float = 0.35,
-        upright_tilt_deg: float = 20.0,
-        upright_ang_vel_max: float = 1.2,
-        upright_confirm_s: float = 0.30,
-        blend_neutral_s: float = 0.60,
+        upright_tilt_deg: float = 22.0,
+        upright_ang_vel_max: float = 1.6,
+        upright_confirm_s: float = 0.20,
+        blend_neutral_s: float = 0.50,
         stand_pause_s: float = 0.50,
         max_recover_s: float = 8.0,
+        max_link_diff_rad: float = DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
     ) -> None:
         self.controller = controller
         self.recover_only = bool(recover_only)
@@ -245,6 +314,15 @@ class RecoverySupervisor:
         self.blend_neutral_s = float(blend_neutral_s)
         self.stand_pause_s = float(stand_pause_s)
         self.max_recover_s = float(max_recover_s)
+        self.max_link_diff_rad = float(max_link_diff_rad)
+
+        # Anti-windup physical joint limits + thigh/upperknee pairs matching controller joint order
+        self._rec_lows, self._rec_highs = build_joint_limit_arrays(
+            controller.active_joint_names,
+            RECOVERY_SAFE_LIMITS_RAD,
+            RECOVERY_PER_JOINT_LIMITS_RAD,
+        )
+        self._thigh_knee_pairs = build_leg_thigh_knee_pairs(controller.active_joint_names)
 
         self.state = self.STATE_STAND_PAUSE if self.recover_only else self.STATE_WALK
         self._state_t = 0.0
@@ -253,16 +331,21 @@ class RecoverySupervisor:
         self._filtered_q = np.zeros(12, dtype=np.float32)
         self._blend_start_q = np.zeros(12, dtype=np.float32)
 
+    def _clamp_recovery_q(self, q: np.ndarray) -> np.ndarray:
+        return clamp_sim_deltas_with_link_guard(
+            q, self._rec_lows, self._rec_highs, self._thigh_knee_pairs, self.max_link_diff_rad
+        )
+
     def initialize(self, projected_gravity: np.ndarray, initial_sim_deltas: np.ndarray | None = None) -> bool:
         """Inspect initial attitude; if already fallen (>= 35 deg), enter RECOVER immediately."""
         g = np.asarray(projected_gravity, dtype=np.float32).reshape(3)
         tilt_rad = math.acos(max(-1.0, min(1.0, float(-g[2]))))
         q0 = np.zeros(12, dtype=np.float32) if initial_sim_deltas is None else np.asarray(initial_sim_deltas, dtype=np.float32).reshape(12)
-        self._filtered_q = q0.copy()
+        self._filtered_q = self._clamp_recovery_q(q0)
         self._fall_t = 0.0
         self._upright_t = 0.0
         if tilt_rad >= math.radians(35.0):
-            self.trigger_recovery(g, q0)
+            self.trigger_recovery(g, self._filtered_q)
             return True
         self.state = self.STATE_STAND_PAUSE if self.recover_only else self.STATE_WALK
         self._state_t = 0.0
@@ -273,7 +356,7 @@ class RecoverySupervisor:
         self._state_t = 0.0
         self._fall_t = 0.0
         self._upright_t = 0.0
-        self._filtered_q = np.asarray(current_sim_deltas, dtype=np.float32).reshape(12).copy()
+        self._filtered_q = self._clamp_recovery_q(np.asarray(current_sim_deltas, dtype=np.float32).reshape(12))
         self.controller.reset(projected_gravity)
 
     def step(
@@ -293,7 +376,7 @@ class RecoverySupervisor:
         timed_out = False
 
         if self.state == self.STATE_WALK:
-            self._filtered_q = np.asarray(current_sim_deltas, dtype=np.float32).reshape(12).copy()
+            self._filtered_q = self._clamp_recovery_q(np.asarray(current_sim_deltas, dtype=np.float32).reshape(12))
             if tilt_rad >= self.fall_tilt_rad:
                 self._fall_t += dt
                 if self._fall_t >= self.fall_confirm_s:
@@ -303,13 +386,17 @@ class RecoverySupervisor:
 
         if self.state == self.STATE_RECOVER:
             raw_q, ready_handoff = self.controller.step(g, w, dt)
+            # CRITICAL ANTI-WINDUP: clamp raw target AND filtered state to physical joint limits
+            # + 4-bar linkage diff guard on EVERY step so RecB can NEVER wind up past +1.80 rad!
+            raw_q_clamped = self._clamp_recovery_q(raw_q)
             ema = self.controller.ema_alpha
-            max_d = self.controller.max_delta_per_step
-            t_q = ema * raw_q + (1.0 - ema) * self._filtered_q if (0.0 < ema < 1.0) else raw_q
+            max_d = self.controller.current_max_delta()
+            t_q = ema * raw_q_clamped + (1.0 - ema) * self._filtered_q if (0.0 < ema < 1.0) else raw_q_clamped
             if max_d > 0.0:
-                self._filtered_q = self._filtered_q + np.clip(t_q - self._filtered_q, -max_d, max_d)
+                next_q = self._filtered_q + np.clip(t_q - self._filtered_q, -max_d, max_d)
             else:
-                self._filtered_q = t_q.astype(np.float32)
+                next_q = t_q
+            self._filtered_q = self._clamp_recovery_q(next_q)
 
             self._state_t += dt
             if ready_handoff and tilt_rad <= self.upright_tilt_rad and w_norm <= self.upright_ang_vel_max:
@@ -338,7 +425,7 @@ class RecoverySupervisor:
         if self.state == self.STATE_BLEND_NEUTRAL:
             self._state_t += dt
             alpha = min(1.0, self._state_t / max(1e-6, self.blend_neutral_s))
-            self._filtered_q = ((1.0 - alpha) * self._blend_start_q).astype(np.float32)
+            self._filtered_q = self._clamp_recovery_q((1.0 - alpha) * self._blend_start_q)
             if self._state_t >= self.blend_neutral_s:
                 self.state = self.STATE_STAND_PAUSE
                 self._state_t = 0.0
