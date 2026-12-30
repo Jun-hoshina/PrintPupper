@@ -14,6 +14,7 @@ Eliminates the legacy workaround artifacts:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import xml.etree.ElementTree as ET
@@ -25,8 +26,8 @@ import yaml
 
 ASSETS_DIR = Path(__file__).resolve().parent
 SOURCE_URDF = ASSETS_DIR / "printpupper_source.urdf"
-PARAMS_YAML = ASSETS_DIR / "robot_params.yaml"
-OUTPUT_URDF = ASSETS_DIR / "printpupper_clean.urdf"
+DEFAULT_PARAMS_YAML = ASSETS_DIR / "robot_params.yaml"
+DEFAULT_OUTPUT_URDF = ASSETS_DIR / "printpupper_clean.urdf"
 ANCHORS_JSON = ASSETS_DIR / "closed_loop_anchors.json"
 
 LEGS = ("fl", "fr", "bl", "br")
@@ -68,7 +69,12 @@ def _joint_category(joint_name: str) -> str:
 
 
 def main() -> None:
-    with PARAMS_YAML.open("r", encoding="utf-8") as f:
+    parser = argparse.ArgumentParser(description="Generate clean PrintPupper URDF.")
+    parser.add_argument("--params", type=Path, default=DEFAULT_PARAMS_YAML, help="Robot params YAML.")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_URDF, help="Output URDF path.")
+    args = parser.parse_args()
+
+    with args.params.open("r", encoding="utf-8") as f:
         params = yaml.safe_load(f)["robot"]
 
     tree = ET.parse(SOURCE_URDF)
@@ -192,13 +198,14 @@ def main() -> None:
 
     # 3. Convert continuous joints to revolute joints with realistic limits
     jlimits = params["joint_limits_rad"]
+    per_joint_limits = params.get("per_joint_limits_rad", {})
     effort_lim = float(params["servo"]["effort_limit_nm"])
     vel_lim = float(params["servo"]["velocity_limit_rad_s"])
 
     for joint in root.findall("joint"):
         jname = joint.get("name")
         cat = _joint_category(jname)
-        lower, upper = jlimits[cat]
+        lower, upper = per_joint_limits.get(jname, jlimits[cat])
         is_passive = cat in ("lowerknee", "calf")
 
         if joint.get("type") == "continuous":
@@ -213,11 +220,11 @@ def main() -> None:
 
     # Write clean URDF and anchor metadata
     ET.indent(tree, space="  ")
-    tree.write(OUTPUT_URDF, encoding="utf-8", xml_declaration=True)
+    tree.write(args.output, encoding="utf-8", xml_declaration=True)
     with ANCHORS_JSON.open("w", encoding="utf-8") as f:
         json.dump(anchors, f, indent=2)
 
-    print(f"\nSaved clean URDF: {OUTPUT_URDF}")
+    print(f"\nSaved clean URDF: {args.output}")
     print(f"Saved closed-loop anchors: {ANCHORS_JSON}")
     for leg in LEGS:
         a = anchors[leg]

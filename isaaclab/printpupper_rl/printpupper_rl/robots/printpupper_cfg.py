@@ -17,6 +17,7 @@ from isaaclab.assets import ArticulationCfg
 
 _ASSETS_DIR = Path(__file__).resolve().parents[3] / "assets"
 PRINTPUPPER_USD_PATH = str(_ASSETS_DIR / "printpupper_clean.usd")
+PRINTPUPPER_RECOVER_USD_PATH = str(_ASSETS_DIR / "printpupper_recover.usd")
 
 ACTIVE_JOINT_EXPR = [".*_shoulder_joint", ".*_thigh_joint", ".*_upperknee_joint"]
 PASSIVE_JOINT_EXPR = [".*_lowerknee_joint", ".*_calf_joint"]
@@ -60,6 +61,35 @@ PRINTPUPPER_SIM2REAL_CFG = ArticulationCfg(
             velocity_limit_sim=50.0,
             stiffness=0.0,
             damping=0.005,             # 693ZZ ball bearing friction
+            armature=0.0005,
+        ),
+    },
+)
+
+PRINTPUPPER_RECOVER_CFG = PRINTPUPPER_SIM2REAL_CFG.replace(
+    spawn=PRINTPUPPER_SIM2REAL_CFG.spawn.replace(
+        usd_path=PRINTPUPPER_RECOVER_USD_PATH,
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=False,
+            solver_position_iteration_count=16,
+            solver_velocity_iteration_count=4,
+        ),
+    ),
+    actuators={
+        "active_motors": ImplicitActuatorCfg(
+            joint_names_expr=ACTIVE_JOINT_EXPR,
+            effort_limit_sim=3.2,      # DS3235 270-deg @ 7.4V
+            velocity_limit_sim=9.0,    # ~0.115 s / 60 deg
+            stiffness=25.0,
+            damping=0.6,
+            armature=0.001,
+        ),
+        "passive_joints": ImplicitActuatorCfg(
+            joint_names_expr=PASSIVE_JOINT_EXPR,
+            effort_limit_sim=0.0,
+            velocity_limit_sim=50.0,
+            stiffness=0.0,
+            damping=0.005,
             armature=0.0005,
         ),
     },

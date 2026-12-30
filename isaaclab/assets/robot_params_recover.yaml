@@ -1,0 +1,45 @@
+# PrintPupper v0.2 (Raspberry Pi 5 port) physical & actuator parameters for Fall Recovery
+# Keeps exact 1719 g measured mass & closed-loop 4-bar linkage, using DS3235 270-deg safe travel
+# (500-2500us = +/-135 deg = +/-2.35 rad) with asymmetric shoulder limits to prevent torso clipping.
+
+robot:
+  name: "PrintPupper_v02_Recover"
+  total_mass_target_kg: 1.719
+
+  link_mass_overrides_kg:
+    fl_shoulder_link_1: 0.142
+    fr_shoulder_link_1: 0.142
+    bl_shoulder_link_1: 0.142
+    br_shoulder_link_1: 0.142
+
+  base_com_offset_m: [0.007, 0.0, 0.015]
+
+  # Thigh/upperknee +1.80 rad (+103 deg, well inside DS3235 270-deg +/-135 deg) lets the leg/knee
+  # reach z_base > +0.10 m (well above base_link top +0.0735 m) on the back (+Z_body) side,
+  # enabling true physical push-off from both upside-down and side-lying falls.
+  joint_limits_rad:
+    shoulder: [-0.55, 0.55]
+    thigh: [-1.57, 1.80]
+    upperknee: [-1.57, 1.80]
+    lowerknee: [-2.80, 2.80]
+    calf: [-2.80, 2.80]
+
+  per_joint_limits_rad:
+    fl_shoulder_joint: [-0.55, 1.65]
+    fr_shoulder_joint: [-0.55, 1.65]
+    bl_shoulder_joint: [-1.65, 0.55]
+    br_shoulder_joint: [-1.65, 0.55]
+
+  servo:
+    effort_limit_nm: 3.2
+    velocity_limit_rad_s: 9.0
+    stiffness: 25.0
+    damping: 0.6
+    active_armature: 0.001
+    passive_damping: 0.005
+    passive_armature: 0.0005
+
+  closed_loop:
+    joint_type: "spherical"
+    enable_projection: true
+    projection_linear_tolerance: 0.0001

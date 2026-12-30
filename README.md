@@ -17,19 +17,31 @@
    - 滑りやすい床（摩擦 DR `0.25–1.20`＋`feet_slide`）、制御遅延 DR（0–40 ms）、質量/重心/サーボゲイン DR、外乱プッシュ、および 0.8–2.5 cm 段差・小階段環境で学習・アブレーション検証を実施。
    - *Clean 1719 g direct closed-loop URDF/USD pipeline (force drives, no dummy mass/inertia hacks), Asymmetric Actor-Critic blind locomotion (IMU + 10-step history + 1.6 Hz gait clock), friction/slip/delay/mass DR, and 0.8–2.5 cm step/rough-terrain training.*
 
-3. **Pi 5 Real-Robot RL Deployment & Safety Suite (`src/rl/`)**
-   - 追加ライブラリ不要の **純 NumPy MLP 推論エンジン**（`src/rl/policies/printpupper_candC_rough_v2.npz`・ONNX 版も同梱、50 Hz リアルタイム推論 < 0.2 ms）を実装し、Pi 5 実機にてキャリブレーション・12軸符号・IMU 動作を検証済み。
+3. **Pi 5 Real-Robot RL Deployment, Fall Recovery & Safety Suite (`src/rl/`)**
+   - 追加ライブラリ不要の **純 NumPy MLP 推論エンジン**（歩行：`src/rl/policies/printpupper_candC_rough_v2.npz`、転倒復帰：`src/rl/policies/printpupper_recB_strict_linkage.npz`・ONNX 版も同梱、50 Hz リアルタイム推論 < 0.2 ms）を実装。
+   - **転倒復帰（Fall Recovery）→ ニュートラル平滑補間 → 歩行シームレス復帰**に対応：
+     - **アルゴリズム復帰（非 RL、`--recover algo`）**：IMU 重力方向（3D SO(3) 相補フィルタ・±180° 連続）で転倒側を自動判定し、閉リンク特異点を避けたキーフレーム軌道で復帰（実機初回テスト推奨）。
+     - **強化学習復帰（RL、`--recover recB`）**：閉リンク伝達角マージン制約付きで学習した `RecB` ポリシーによる復帰。
    - 着地前安全確認ツール（`src/rl/verify_imu_frame.py`, `src/rl/verify_joint_signs.py`）、ソフトスタート、傾き非常停止、キーボード操作、CSV テレメトリ記録を同梱。
-   - *Zero-dependency pure NumPy 50 Hz RL runner (`src/rl/run_rl_policy.py`) verified on Raspberry Pi 5, with stand verification utilities, soft-start, tilt E-stop, keyboard control, and CSV telemetry logging.*
+   - *Zero-dependency pure NumPy 50 Hz runner (`src/rl/run_rl_policy.py`) with 3D SO(3) IMU gravity filter, selectable Algorithmic (`--recover algo`) or RL (`--recover recB`) fall recovery handing off smoothly into the 1.67 Hz rough-terrain walking policy, stand verification utilities, soft-start, E-stop, keyboard control, and CSV telemetry logging.*
 
-### Quick Start on Raspberry Pi 5 (RL Policy)
+### Quick Start on Raspberry Pi 5 (RL Policy & Fall Recovery)
 ```bash
 # 1. Verify IMU orientation in Isaac Lab body frame (servos OFF)
 python3 src/rl/verify_imu_frame.py
 # 2. Verify all 12 joint directions on calibration stand
 python3 src/rl/verify_joint_signs.py
-# 3. Run the trained 1.6 Hz trot rough-terrain policy with keyboard control
+# 3. Run the trained 1.67 Hz trot rough-terrain policy with keyboard control
 python3 src/rl/run_rl_policy.py --keyboard --log-csv src/rl/logs/run1.csv
+
+# 4. Fall Recovery — Step A: Algorithmic (non-RL, recommended first for safety)
+#    Start with recovery-only at 80% speed, then full speed + walking handoff:
+python3 src/rl/run_rl_policy.py --recover algo --recover-only --recover-speed 0.8
+python3 src/rl/run_rl_policy.py --recover algo --keyboard --log-csv src/rl/logs/rec_algo.csv
+
+# 5. Fall Recovery — Step B: RL policy (RecB, strict 4-bar linkage margin)
+python3 src/rl/run_rl_policy.py --recover recB --recover-only
+python3 src/rl/run_rl_policy.py --recover recB --keyboard --log-csv src/rl/logs/rec_recB.csv
 ```
 
 ---

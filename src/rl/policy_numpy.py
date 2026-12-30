@@ -7,10 +7,44 @@ and runs forward pass in < 0.2 ms on Raspberry Pi 5 without requiring PyTorch or
 from __future__ import annotations
 
 import json
+from collections import deque
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import numpy as np
+
+
+class TermMajorHistoryBuffer:
+    """Exact NumPy replica of Isaac Lab ObservationManager's per-term CircularBuffer."""
+
+    def __init__(self, term_specs: List[tuple[str, int]], history_length: int) -> None:
+        self.term_specs = list(term_specs)
+        self.history_length = max(1, int(history_length))
+        self._buffers: Dict[str, deque[np.ndarray]] = {
+            name: deque(maxlen=self.history_length) for name, _ in self.term_specs
+        }
+        self._initialized = False
+
+    def reset(self) -> None:
+        for buf in self._buffers.values():
+            buf.clear()
+        self._initialized = False
+
+    def append_and_flatten(self, term_values: Dict[str, np.ndarray]) -> np.ndarray:
+        chunks: List[np.ndarray] = []
+        for name, dim in self.term_specs:
+            val = np.asarray(term_values[name], dtype=np.float32).reshape(dim)
+            buf = self._buffers[name]
+            if not self._initialized:
+                buf.clear()
+                for _ in range(self.history_length):
+                    buf.append(val.copy())
+            else:
+                buf.append(val.copy())
+            # Oldest -> newest flattened per term (matches CircularBuffer.buffer.reshape(N, -1))
+            chunks.append(np.concatenate(list(buf), axis=0))
+        self._initialized = True
+        return np.concatenate(chunks, axis=0)
 
 
 def _elu(x: np.ndarray, alpha: float = 1.0) -> np.ndarray:

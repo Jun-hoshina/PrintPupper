@@ -13,11 +13,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
+
+_USER_TMP = Path(f"/tmp/isaaclab_tmp_{os.getuid()}")
+_USER_TMP.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("TMPDIR", str(_USER_TMP))
 
 from isaaclab.app import AppLauncher
 
+ASSETS_DIR = Path(__file__).resolve().parent
+
 parser = argparse.ArgumentParser(description="Build clean closed-loop PrintPupper USD from URDF.")
+parser.add_argument("--urdf", type=Path, default=ASSETS_DIR / "printpupper_clean.urdf", help="Input URDF path.")
+parser.add_argument("--params", type=Path, default=ASSETS_DIR / "robot_params.yaml", help="Robot params YAML.")
+parser.add_argument("--output", type=Path, default=ASSETS_DIR / "printpupper_clean.usd", help="Output USD path.")
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 app_launcher = AppLauncher(args_cli)
@@ -34,11 +45,10 @@ if not _ext_mgr.is_extension_enabled("isaacsim.asset.importer.urdf"):
 from isaacsim.asset.importer.urdf import _urdf
 from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics
 
-ASSETS_DIR = Path(__file__).resolve().parent
-URDF_PATH = ASSETS_DIR / "printpupper_clean.urdf"
+URDF_PATH = args_cli.urdf
 ANCHORS_JSON = ASSETS_DIR / "closed_loop_anchors.json"
-PARAMS_YAML = ASSETS_DIR / "robot_params.yaml"
-USD_PATH = ASSETS_DIR / "printpupper_clean.usd"
+PARAMS_YAML = args_cli.params
+USD_PATH = args_cli.output
 
 
 def _find_link_prim(stage: Usd.Stage, link_name: str) -> Usd.Prim:
@@ -157,4 +167,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if args_cli.headless:
+        os._exit(0)
     simulation_app.close()

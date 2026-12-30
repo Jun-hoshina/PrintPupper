@@ -10,6 +10,27 @@ from .observations import (  # noqa: F401
     gait_phase_clock,
     projected_gravity_with_bias,
 )
+from .recovery import (  # noqa: F401
+    body_contact_obs,
+    canonical_recovery_keyframe_reward,
+    closed_loop_stretch_penalty,
+    feet_down_no_trunk_reward,
+    linkage_transmission_penalty,
+    max_upright_progress_reward,
+    non_foot_contact_penalty,
+    passive_joint_angle_penalty,
+    physics_blowup,
+    recovered_success_bonus,
+    reset_fallen_root,
+    root_height_obs,
+    settle_when_recovered_l2,
+    stand_pose_when_upright_l2,
+    trunk_contact_penalty,
+    upright_exp_reward,
+    upright_height_reward,
+    upright_orientation_reward,
+    upright_yaw_rate_l2,
+)
 from .rewards import (  # noqa: F401
     action_smoothness_l2,
     contact_switch_penalty,

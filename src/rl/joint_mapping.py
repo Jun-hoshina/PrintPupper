@@ -63,6 +63,22 @@ DEFAULT_SAFE_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
     "upperknee": (-0.80, 0.80),
 }
 
+# Wider limits used ONLY during fall recovery (matches isaaclab/assets/robot_params_recover.yaml):
+#   - thigh/upperknee [-1.57, +1.80] rad (+103 deg, well inside DS3235 270 deg +/-135 deg)
+#   - asymmetric shoulder limits allow full outward throw (+1.65 rad) while preventing inward torso collision (-0.55 rad)
+RECOVERY_SAFE_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
+    "shoulder": (-1.65, 1.65),
+    "thigh": (-1.57, 1.80),
+    "upperknee": (-1.57, 1.80),
+}
+
+RECOVERY_PER_JOINT_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
+    "fl_shoulder_joint": (-0.55, 1.65),
+    "fr_shoulder_joint": (-0.55, 1.65),
+    "bl_shoulder_joint": (-1.65, 0.55),
+    "br_shoulder_joint": (-1.65, 0.55),
+}
+
 SIGNS_OVERRIDE_PATH = Path(__file__).resolve().parent / "joint_signs.json"
 
 
@@ -94,6 +110,7 @@ class JointMapper:
     sim_to_hw_signs: Dict[str, float]
     limits_rad: Dict[str, Tuple[float, float]]
     max_step_rad: float = 0.15      # Per-step (20ms @ 50Hz) rate limit (~7.5 rad/s < 9.0 rad/s servo max)
+    per_joint_limits_rad: Dict[str, Tuple[float, float]] | None = None
 
     def __post_init__(self) -> None:
         if len(self.joint_names) != 12:
@@ -106,13 +123,21 @@ class JointMapper:
             leg, axis = parse_joint_name(name)
             self._coords.append((AXIS_TO_INDEX[axis], LEG_TO_INDEX[leg]))
             self._signs[i] = float(self.sim_to_hw_signs[name])
-            lo, hi = self.limits_rad[axis]
+            if self.per_joint_limits_rad and name in self.per_joint_limits_rad:
+                lo, hi = self.per_joint_limits_rad[name]
+            else:
+                lo, hi = self.limits_rad[axis]
             self._lows[i] = float(lo)
             self._highs[i] = float(hi)
         self._prev_sim_deltas = np.zeros(12, dtype=np.float32)
 
     def reset(self) -> None:
         self._prev_sim_deltas.fill(0.0)
+
+    def set_prev_sim_deltas(self, sim_deltas_rad: np.ndarray) -> None:
+        self._prev_sim_deltas = np.clip(
+            np.asarray(sim_deltas_rad, dtype=np.float32).reshape(12), self._lows, self._highs
+        ).copy()
 
     def sim_deltas_to_hw_angles(self, sim_deltas_rad: np.ndarray, apply_rate_limit: bool = True) -> np.ndarray:
         """Clip, rate-limit, apply sign mapping, and add calibrated neutral angles."""

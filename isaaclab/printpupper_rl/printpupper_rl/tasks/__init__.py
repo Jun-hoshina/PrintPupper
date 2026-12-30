@@ -27,6 +27,22 @@ from .rough_candidates_env_cfg import (
     PrintpupperCandCRoughEnvCfg,
     PrintpupperCandCRoughEnvCfg_PLAY,
 )
+from .recover_env_cfg import (
+    PrintpupperRecoverEnvCfg,
+    PrintpupperRecoverEnvCfg_PLAY,
+)
+from .recover_candidates_env_cfg import (
+    PrintpupperRecBaseEnvCfg,
+    PrintpupperRecBaseEnvCfg_PLAY,
+    PrintpupperRecASmoothEnergyEnvCfg,
+    PrintpupperRecASmoothEnergyEnvCfg_PLAY,
+    PrintpupperRecBStrictLinkageEnvCfg,
+    PrintpupperRecBStrictLinkageEnvCfg_PLAY,
+    PrintpupperRecCBalancedCalmEnvCfg,
+    PrintpupperRecCBalancedCalmEnvCfg_PLAY,
+    PrintpupperRecDKeyframeGuidedEnvCfg,
+    PrintpupperRecDKeyframeGuidedEnvCfg_PLAY,
+)
 
 _TASKS = [
     (
@@ -118,6 +134,66 @@ _TASKS = [
         "Printpupper-CandC-Rough-Play-v0",
         PrintpupperCandCRoughEnvCfg_PLAY,
         f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperCandCRoughPPORunnerCfg",
+    ),
+    (
+        "Printpupper-Recover-v0",
+        PrintpupperRecoverEnvCfg,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecoverPPORunnerCfg",
+    ),
+    (
+        "Printpupper-Recover-Play-v0",
+        PrintpupperRecoverEnvCfg_PLAY,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecoverPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecBase-v0",
+        PrintpupperRecBaseEnvCfg,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecBasePPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecBase-Play-v0",
+        PrintpupperRecBaseEnvCfg_PLAY,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecBasePPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecA-SmoothEnergy-v0",
+        PrintpupperRecASmoothEnergyEnvCfg,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecAPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecA-SmoothEnergy-Play-v0",
+        PrintpupperRecASmoothEnergyEnvCfg_PLAY,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecAPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecB-StrictLinkage-v0",
+        PrintpupperRecBStrictLinkageEnvCfg,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecBPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecB-StrictLinkage-Play-v0",
+        PrintpupperRecBStrictLinkageEnvCfg_PLAY,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecBPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecC-BalancedCalm-v0",
+        PrintpupperRecCBalancedCalmEnvCfg,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecCPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecC-BalancedCalm-Play-v0",
+        PrintpupperRecCBalancedCalmEnvCfg_PLAY,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecCPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecD-KeyframeGuided-v0",
+        PrintpupperRecDKeyframeGuidedEnvCfg,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecDPPORunnerCfg",
+    ),
+    (
+        "Printpupper-RecD-KeyframeGuided-Play-v0",
+        PrintpupperRecDKeyframeGuidedEnvCfg_PLAY,
+        f"{agents.__name__}.rsl_rl_ppo_cfg:PrintpupperRecDPPORunnerCfg",
     ),
 ]
 

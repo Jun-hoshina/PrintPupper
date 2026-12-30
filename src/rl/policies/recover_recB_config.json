@@ -1,0 +1,43 @@
+{
+  "task": "Printpupper-RecB-StrictLinkage-Play-v0",
+  "checkpoint": "/home/hoshina/PrintPupper/isaaclab/logs/rsl_rl/printpupper_recB_strict_linkage/2026-12-29_21-14-19_from_base/model_1248.pt",
+  "control_dt": 0.02,
+  "control_hz": 50.0,
+  "history_length": 10,
+  "history_layout": "term_major_oldest_to_newest",
+  "obs_dim": 180,
+  "action_dim": 12,
+  "action_scale": 1.35,
+  "action_clip": 0.0,
+  "action_ema_alpha": 0.4,
+  "action_max_delta_per_step": 0.09,
+  "gait_clock_hz": 0.0,
+  "active_joint_names": [
+    "bl_shoulder_joint",
+    "br_shoulder_joint",
+    "fl_shoulder_joint",
+    "fr_shoulder_joint",
+    "bl_thigh_joint",
+    "bl_upperknee_joint",
+    "br_thigh_joint",
+    "br_upperknee_joint",
+    "fl_thigh_joint",
+    "fl_upperknee_joint",
+    "fr_thigh_joint",
+    "fr_upperknee_joint"
+  ],
+  "policy_obs_terms": [
+    {
+      "name": "base_ang_vel",
+      "dim": 3
+    },
+    {
+      "name": "projected_gravity",
+      "dim": 3
+    },
+    {
+      "name": "actions",
+      "dim": 12
+    }
+  ]
+}

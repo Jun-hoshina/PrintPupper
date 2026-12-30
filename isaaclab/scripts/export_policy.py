@@ -27,6 +27,12 @@ parser.add_argument("--task", type=str, required=True, help="Registered Play/Tra
 parser.add_argument("--checkpoint", type=str, required=True, help="Path to model_*.pt checkpoint.")
 parser.add_argument("--name", type=str, default="printpupper_stage3_sim2real", help="Output base filename.")
 parser.add_argument(
+    "--config-name",
+    type=str,
+    default="deploy_config.json",
+    help="Output JSON config filename (use a separate name for recovery policies so walking deploy_config.json is untouched).",
+)
+parser.add_argument(
     "--out-dir",
     type=Path,
     default=Path(__file__).resolve().parents[2] / "src" / "rl" / "policies",
@@ -103,7 +109,7 @@ def main() -> None:
     args_cli.out_dir.mkdir(parents=True, exist_ok=True)
     npz_path = args_cli.out_dir / f"{args_cli.name}.npz"
     onnx_path = args_cli.out_dir / f"{args_cli.name}.onnx"
-    cfg_path = args_cli.out_dir / "deploy_config.json"
+    cfg_path = args_cli.out_dir / args_cli.config_name
 
     npz_dict: dict[str, np.ndarray] = {
         "activation": np.array(agent_cfg.actor.activation),
@@ -125,8 +131,8 @@ def main() -> None:
 
     np.savez(npz_path, **npz_dict)
 
-    # 2. Save deploy_config.json
-    cmd_ranges = env_cfg.commands.base_velocity.ranges
+    # 2. Save deploy config JSON
+    has_vel_cmd = hasattr(env_cfg, "commands") and hasattr(env_cfg.commands, "base_velocity")
     gait_clock_hz = 0.0
     if hasattr(env_cfg.observations.policy, "gait_clock") and env_cfg.observations.policy.gait_clock is not None:
         gait_clock_hz = float(env_cfg.observations.policy.gait_clock.params.get("freq_hz", 1.6))
@@ -141,18 +147,20 @@ def main() -> None:
         "obs_dim": int(actor_model.obs_dim),
         "action_dim": len(active_joint_names),
         "action_scale": action_scale,
-        "action_clip": float(agent_cfg.clip_actions) if agent_cfg.clip_actions is not None else 2.0,
+        "action_clip": float(agent_cfg.clip_actions) if agent_cfg.clip_actions is not None else 0.0,
         "action_ema_alpha": float(getattr(env_cfg.actions.joint_pos, "ema_alpha", 1.0)),
         "action_max_delta_per_step": float(getattr(env_cfg.actions.joint_pos, "max_delta_per_step", 0.0)),
         "gait_clock_hz": gait_clock_hz,
         "active_joint_names": active_joint_names,
         "policy_obs_terms": term_specs,
-        "command_limits": {
+    }
+    if has_vel_cmd:
+        cmd_ranges = env_cfg.commands.base_velocity.ranges
+        deploy_cfg["command_limits"] = {
             "vx": list(cmd_ranges.lin_vel_x),
             "vy": list(cmd_ranges.lin_vel_y),
             "wz": list(cmd_ranges.ang_vel_z),
-        },
-    }
+        }
     with cfg_path.open("w", encoding="utf-8") as f:
         json.dump(deploy_cfg, f, indent=2)
 

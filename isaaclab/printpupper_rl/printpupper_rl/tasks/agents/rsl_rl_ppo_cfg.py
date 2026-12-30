@@ -103,3 +103,62 @@ class PrintpupperCandBRoughPPORunnerCfg(PrintpupperStage3PPORunnerCfg):
 class PrintpupperCandCRoughPPORunnerCfg(PrintpupperCandBRoughPPORunnerCfg):
     max_iterations = 1000
     experiment_name = "printpupper_candC_rough"
+
+
+@configclass
+class PrintpupperRecoverPPORunnerCfg(PrintpupperCandBRoughPPORunnerCfg):
+    """Fall-recovery Asymmetric Actor-Critic PPO configuration."""
+
+    max_iterations = 800
+    save_interval = 100
+    experiment_name = "printpupper_recover"
+    actor = RslRlMLPModelCfg(
+        hidden_dims=[256, 128, 64],
+        activation="elu",
+        obs_normalization=True,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.8, std_type="log"),
+    )
+    algorithm = RslRlPpoAlgorithmCfg(
+        value_loss_coef=1.0,
+        use_clipped_value_loss=True,
+        clip_param=0.2,
+        entropy_coef=0.003,
+        num_learning_epochs=5,
+        num_mini_batches=4,
+        learning_rate=1.0e-3,
+        schedule="adaptive",
+        gamma=0.99,
+        lam=0.95,
+        desired_kl=0.01,
+        max_grad_norm=1.0,
+    )
+
+
+@configclass
+class PrintpupperRecBasePPORunnerCfg(PrintpupperRecoverPPORunnerCfg):
+    max_iterations = 750
+    experiment_name = "printpupper_recBase_clean"
+
+
+@configclass
+class PrintpupperRecAPPORunnerCfg(PrintpupperRecoverPPORunnerCfg):
+    max_iterations = 500
+    experiment_name = "printpupper_recA_smooth_energy"
+
+
+@configclass
+class PrintpupperRecBPPORunnerCfg(PrintpupperRecoverPPORunnerCfg):
+    max_iterations = 500
+    experiment_name = "printpupper_recB_strict_linkage"
+
+
+@configclass
+class PrintpupperRecCPPORunnerCfg(PrintpupperRecoverPPORunnerCfg):
+    max_iterations = 500
+    experiment_name = "printpupper_recC_balanced_calm"
+
+
+@configclass
+class PrintpupperRecDPPORunnerCfg(PrintpupperRecoverPPORunnerCfg):
+    max_iterations = 500
+    experiment_name = "printpupper_recD_keyframe_guided"
