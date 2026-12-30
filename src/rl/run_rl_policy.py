@@ -43,6 +43,7 @@ from rl.joint_mapping import (
     DEFAULT_SAFE_LIMITS_RAD,
     RECOVERY_PER_JOINT_LIMITS_RAD,
     RECOVERY_SAFE_LIMITS_RAD,
+    WALK_PER_JOINT_LIMITS_RAD,
     JointMapper,
     load_sim_to_hw_signs,
 )
@@ -256,6 +257,7 @@ def main() -> int:
         neutral_angles_rad=DEFAULT_CALIB_REF_ANGLES_RAD,
         sim_to_hw_signs=signs,
         limits_rad=DEFAULT_SAFE_LIMITS_RAD,
+        per_joint_limits_rad=WALK_PER_JOINT_LIMITS_RAD,
         max_step_rad=action_max_delta if action_max_delta > 0.0 else 0.15,
     )
 

@@ -63,25 +63,35 @@ DEFAULT_SAFE_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
     "upperknee": (-0.80, 0.80),
 }
 
-# Wider limits used ONLY during fall recovery (matches isaaclab/assets/robot_params_recover.yaml):
-#   - thigh/upperknee [-1.57, +1.80] rad (+103 deg, well inside DS3235 270 deg +/-135 deg)
-#   - asymmetric shoulder limits allow full outward throw (+1.65 rad) while preventing inward torso collision (-0.55 rad)
+# CAD + real-hardware verified inward shoulder bounds for walking (prevents BL/BR hitting base_link at +21 deg):
+WALK_PER_JOINT_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
+    "fl_shoulder_joint": (-0.40, 0.45),
+    "fr_shoulder_joint": (-0.40, 0.45),
+    "bl_shoulder_joint": (-0.45, 0.30),
+    "br_shoulder_joint": (-0.45, 0.30),
+}
+
+# Collision-free limits used ONLY during fall recovery (matches CAD 3D scan + real hardware verification):
+#   - fl/fr_shoulder: [-0.40, +1.45] rad (-22.9..+83.1 deg; clears -27d inward & +87d outward base hits)
+#   - bl/br_shoulder: [-1.45, +0.30] rad (-83.1..+17.2 deg; clears +21d BL/BR inward base hit!)
+#   - thigh:          [-0.95, +1.75] rad (-54.4..+100.3 deg; clears -58d lowerknee<->thigh)
+#   - upperknee:      [-0.90, +1.75] rad (-51.6..+100.3 deg; clears -60d upperknee<->thigh-servo hard stop!)
 RECOVERY_SAFE_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
-    "shoulder": (-1.65, 1.65),
-    "thigh": (-1.57, 1.80),
-    "upperknee": (-1.57, 1.80),
+    "shoulder": (-1.45, 1.45),
+    "thigh": (-0.95, 1.75),
+    "upperknee": (-0.90, 1.75),
 }
 
 RECOVERY_PER_JOINT_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
-    "fl_shoulder_joint": (-0.55, 1.65),
-    "fr_shoulder_joint": (-0.55, 1.65),
-    "bl_shoulder_joint": (-1.65, 0.55),
-    "br_shoulder_joint": (-1.65, 0.55),
+    "fl_shoulder_joint": (-0.40, 1.45),
+    "fr_shoulder_joint": (-0.40, 1.45),
+    "bl_shoulder_joint": (-1.45, 0.30),
+    "br_shoulder_joint": (-1.45, 0.30),
 }
 
-# Maximum allowed |upperknee - thigh| spread [rad] during recovery to prevent 4-bar linkage
-# binding and DS3235 stall overheating (~0.50 rad = 28.6 deg).
-DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD: float = 0.50
+# Maximum allowed |upperknee - thigh| spread [rad] during recovery to clear BOTH lowerknee<->thigh (+58 deg)
+# and calf rubber-cover screw <-> lowerknee (-41 deg) with ample margin (~0.48 rad = 27.5 deg).
+DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD: float = 0.48
 
 
 def build_joint_limit_arrays(

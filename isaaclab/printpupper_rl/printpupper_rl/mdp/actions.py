@@ -29,6 +29,18 @@ class DelayedJointPositionAction(JointPositionAction):
         self._min_delay = max(0, min(int(cfg.min_delay), self._max_delay))
         self._ema_alpha = float(cfg.ema_alpha)
         self._max_delta = float(cfg.max_delta_per_step)
+        self._clamp_to_limits = bool(cfg.clamp_to_joint_limits)
+        self._max_link_diff = float(cfg.max_link_diff_rad)
+
+        # Cache per-joint limits and (thigh, upperknee) pairs in action-vector order for anti-windup & 4-bar guard
+        self._j_lows = self._asset.data.soft_joint_pos_limits[:, self._joint_ids, 0]
+        self._j_highs = self._asset.data.soft_joint_pos_limits[:, self._joint_ids, 1]
+        name_to_idx = {n: i for i, n in enumerate(self._joint_names)}
+        self._thigh_knee_pairs = [
+            (name_to_idx[f"{leg}_thigh_joint"], name_to_idx[f"{leg}_upperknee_joint"])
+            for leg in ("fl", "fr", "bl", "br")
+            if f"{leg}_thigh_joint" in name_to_idx and f"{leg}_upperknee_joint" in name_to_idx
+        ]
 
         self._filtered_targets = torch.zeros_like(self._processed_actions)
         self._history = torch.zeros(
@@ -80,9 +92,29 @@ class DelayedJointPositionAction(JointPositionAction):
             self._delayed_targets[ids] = default_pos[ids]
         self._sample_delays(env_ids)
 
+    def _apply_physical_guards(self, q: torch.Tensor) -> torch.Tensor:
+        if self._clamp_to_limits:
+            q = torch.clamp(q, self._j_lows, self._j_highs)
+        if self._max_link_diff > 0.0 and self._thigh_knee_pairs:
+            q = q.clone()
+            half = 0.5 * self._max_link_diff
+            for th_i, uk_i in self._thigh_knee_pairs:
+                th = q[:, th_i]
+                uk = q[:, uk_i]
+                diff = uk - th
+                over = diff.abs() > self._max_link_diff
+                if torch.any(over):
+                    mid = 0.5 * (th + uk)
+                    sgn = torch.sign(diff)
+                    q[:, th_i] = torch.where(over, mid - sgn * half, th)
+                    q[:, uk_i] = torch.where(over, mid + sgn * half, uk)
+            if self._clamp_to_limits:
+                q = torch.clamp(q, self._j_lows, self._j_highs)
+        return q
+
     def process_actions(self, actions: torch.Tensor) -> None:
         super().process_actions(actions)
-        target = self._processed_actions
+        target = self._apply_physical_guards(self._processed_actions)
 
         # 1. Optional 1st-order EMA low-pass filter
         if 0.0 < self._ema_alpha < 1.0:
@@ -93,7 +125,7 @@ class DelayedJointPositionAction(JointPositionAction):
             delta = torch.clamp(target - self._filtered_targets, -self._max_delta, self._max_delta)
             target = self._filtered_targets + delta
 
-        self._filtered_targets = target
+        self._filtered_targets = self._apply_physical_guards(target)
 
         # 3. Random control-step delay buffer
         if self._max_delay > 0:
@@ -122,3 +154,9 @@ class DelayedJointPositionActionCfg(JointPositionActionCfg):
 
     max_delta_per_step: float = 0.0
     """Maximum target angle change per control step [rad]. 0.0 disables slew-rate clipping."""
+
+    clamp_to_joint_limits: bool = False
+    """If True, clamp both raw and filtered targets to joint limits each step (anti-windup)."""
+
+    max_link_diff_rad: float = 0.0
+    """If > 0, symmetrically clamp |upperknee - thigh| <= max_link_diff_rad on all 4 legs."""
