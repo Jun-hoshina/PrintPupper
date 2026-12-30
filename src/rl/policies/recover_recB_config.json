@@ -1,6 +1,6 @@
 {
   "task": "Printpupper-RecB-StrictLinkage-Play-v0",
-  "checkpoint": "/home/hoshina/PrintPupper/isaaclab/logs/rsl_rl/printpupper_recB_strict_linkage/2026-12-30_14-57-16_collision_free_v2/model_1797.pt",
+  "checkpoint": "/home/hoshina/PrintPupper/isaaclab/logs/rsl_rl/printpupper_recB_strict_linkage/2026-12-30_15-33-43_same_side_roll_v3/model_2246.pt",
   "control_dt": 0.02,
   "control_hz": 50.0,
   "history_length": 10,

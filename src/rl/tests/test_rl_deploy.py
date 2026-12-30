@@ -295,18 +295,61 @@ class TestRecoveryControllers(unittest.TestCase):
         np.testing.assert_allclose(q, np.zeros(12, dtype=np.float32), atol=1e-5)
 
     def test_algo_early_upright_catch_aborts_kick(self) -> None:
-        """Reaching tilt < 25 deg during push-up (like real Pi 5 t=1.28s, tilt=3.2 deg) must immediately unfold FL to 0."""
+        """Reaching tilt < 36 deg pre-unfolds FL; tilt < 28 deg engages anti-pitchover catch with 0.35s debounce."""
         names = list(DEFAULT_SIM_TO_HW_SIGNS.keys())
         ctrl = AlgorithmicRecoveryController(names, speed_scale=1.0)
         ctrl.reset(np.array([0.0, 0.969, -0.247], dtype=np.float32))  # left side tilt=75.7 deg
-        for _ in range(60):  # 1.20 s of side push-up
+        for _ in range(56):  # 1.12 s of side push-up
             q, _ = ctrl.step(np.array([0.0, 0.969, -0.247], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertFalse(ctrl.pre_unfold_front)
         self.assertFalse(ctrl.catching_neutral)
-        # Suddenly reach upright (tilt=3.2 deg) -> must immediately switch to neutral catch (all zeros)!
-        q_catch, ready = ctrl.step(np.array([0.0, 0.055, -0.998], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+
+        # Cross tilt=34 deg -> pre-unfolds tucked FL to forward brace (-0.18, -0.04) BEFORE upright catch!
+        q_pre, _ = ctrl.step(np.array([0.0, 0.559, -0.829], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertTrue(ctrl.pre_unfold_front)
+        self.assertAlmostEqual(float(q_pre[names.index("fl_thigh_joint")]), -0.18, places=5)
+
+        # Reach upright (tilt=3.2 deg) -> enters catching_neutral with front forward brace & rear crouched!
+        q_catch, _ = ctrl.step(np.array([0.0, 0.055, -0.998], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.catching_neutral)
+        self.assertLess(float(q_catch[names.index("fl_thigh_joint")]), -0.10)   # front braced forward
+        self.assertGreater(float(q_catch[names.index("bl_thigh_joint")]), 0.15)  # rear crouched to stop pitchover
+
+        # Brief 0.20s landing bounce (tilt=60 deg) must NOT abort catching_neutral!
+        for _ in range(10):
+            ctrl.step(np.array([0.0, 0.866, -0.500], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertTrue(ctrl.catching_neutral)
+        self.assertEqual(ctrl.retry_count, 0)
+
+        # Settle upright for 0.30s -> blends cleanly to 0.0 neutral & signals ready!
+        for _ in range(15):
+            q_end, ready = ctrl.step(np.array([0.0, 0.0, -1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ready)
-        np.testing.assert_allclose(q_catch, np.zeros(12, dtype=np.float32), atol=1e-6)
+        np.testing.assert_allclose(q_end, np.zeros(12, dtype=np.float32), atol=1e-5)
+
+    def test_recB_upside_down_anti_stall_breakout(self) -> None:
+        """If flat upside-down stalls >= 1.5s with |wx| < 0.35, RLRecoveryController injects same-side roll kick."""
+        npz = POLICIES_DIR / "printpupper_recB_strict_linkage.npz"
+        cfg = POLICIES_DIR / "recover_recB_config.json"
+        ctrl = RLRecoveryController(npz, cfg)
+        g_up = np.array([0.0, 0.05, 0.998], dtype=np.float32)  # tilt ~177 deg
+        ctrl.reset(g_up)
+        # 74 steps (1.48s) -> still pure RL
+        for _ in range(74):
+            _, _ = ctrl.step(g_up, np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertEqual(ctrl.breakout_count, 0)
+        # Step 75 (1.50s) -> triggers same-side 2-leg breakout!
+        q_brk, ready = ctrl.step(g_up, np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertEqual(ctrl.breakout_count, 1)
+        self.assertFalse(ready)
+        # Verify same-side left push (FL & BL both pushed outward: fl_sh > 1.0, bl_sh < -1.0)
+        idx = {n: i for i, n in enumerate(ctrl.active_joint_names)}
+        self.assertGreater(float(q_brk[idx["fl_shoulder_joint"]]), 1.0)
+        self.assertLess(float(q_brk[idx["bl_shoulder_joint"]]), -1.0)
+        # As soon as chassis rolls past tilt < 142 deg -> immediately exits breakout back to RL!
+        _, ready2 = ctrl.step(np.array([0.0, 0.65, 0.76], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        self.assertFalse(ctrl._in_breakout)
+        self.assertTrue(ready2)
 
     def test_algo_upside_tip_waits_for_imu_roll_and_rocks(self) -> None:
         """UPSIDE_TIP must NOT exit early at 0.42s on noise (gy=-0.09, tilt=174 deg); must rock & lock true roll side."""

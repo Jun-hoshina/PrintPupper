@@ -30,6 +30,8 @@ from .recovery import (  # noqa: F401
     upright_height_reward,
     upright_orientation_reward,
     upright_yaw_rate_l2,
+    upside_down_diagonal_cancel_penalty,
+    upside_down_roll_rate_reward,
 )
 from .rewards import (  # noqa: F401
     action_smoothness_l2,

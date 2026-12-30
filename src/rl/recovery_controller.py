@@ -51,10 +51,15 @@ class AlgorithmicRecoveryController:
         self.speed_scale = float(np.clip(speed_scale, 0.35, 1.25))
         self.ema_alpha = 0.50
         self.max_delta_per_step = 0.10 * min(1.0, self.speed_scale)
-        # Slightly faster catch slew when unfolding tucked leg right after reaching upright
-        self.catch_max_delta_per_step = 0.14 * min(1.0, self.speed_scale)
+        # Faster catch slew when pre-unfolding tucked front leg or bracing against nose-dive
+        self.catch_max_delta_per_step = 0.16 * min(1.0, self.speed_scale)
 
         idx = {n: i for i, n in enumerate(self.active_joint_names)}
+        self._idx = idx
+        self._leg_indices = {
+            leg: (idx[f"{leg}_shoulder_joint"], idx[f"{leg}_thigh_joint"], idx[f"{leg}_upperknee_joint"])
+            for leg in ("fl", "fr", "bl", "br")
+        }
 
         def make_pose(fl, fr, bl, br) -> np.ndarray:
             v = np.zeros(12, dtype=np.float32)
@@ -103,11 +108,23 @@ class AlgorithmicRecoveryController:
         self.q_r = np.stack([mirror_lr(q) for _, q in keyframes_l], axis=0)
         self.t_end = float(self.t_knots[-1])
 
+        # Anti-pitchover catch pose: front legs braced slightly forward (-0.20, -0.05) to stop nose-dive,
+        # rear legs held slightly crouched (+0.28, +0.28) so rear doesn't lift faster than front!
+        self.p_catch_brace = make_pose(
+            (0.0, -0.20, -0.05),
+            (0.0, -0.20, -0.05),
+            (0.0, +0.28, +0.28),
+            (0.0, +0.28, +0.28),
+        )
+
         self.in_tip = False
         self.tip_t = 0.0
         self.t_sched = 0.0
         self.mirror = False
+        self.pre_unfold_front = False
         self.catching_neutral = False
+        self.catch_t = 0.0
+        self.catch_fall_t = 0.0
         self.retry_count = 0
         self.tip_rock_flips = 0
 
@@ -118,12 +135,15 @@ class AlgorithmicRecoveryController:
         self.tip_t = 0.0
         self.t_sched = self.t_end if tilt_deg < 45.0 else 0.0
         self.mirror = bool(g[1] < 0.0)
+        self.pre_unfold_front = False
         self.catching_neutral = tilt_deg < 30.0
+        self.catch_t = 0.25 if self.catching_neutral else 0.0
+        self.catch_fall_t = 0.0
         self.retry_count = 0
         self.tip_rock_flips = 0
 
     def current_max_delta(self) -> float:
-        return self.catch_max_delta_per_step if self.catching_neutral else self.max_delta_per_step
+        return self.catch_max_delta_per_step if (self.catching_neutral or self.pre_unfold_front) else self.max_delta_per_step
 
     def step(
         self,
@@ -141,16 +161,14 @@ class AlgorithmicRecoveryController:
         if self.in_tip:
             self.tip_t += dt_eff
             rolled_onto_side = (self.tip_t >= 0.35) and (tilt_deg < 150.0) and (abs(gy) > 0.25)
-            # Also exit immediately if the tip impulse rolled all the way past side-lying
             rolled_far = (self.tip_t >= 0.25) and (tilt_deg < 125.0)
             if rolled_onto_side or rolled_far:
                 if abs(gy) > 0.15:
                     self.mirror = bool(gy < 0.0)
                 self.t_sched = 0.40
                 self.in_tip = False
+                self.pre_unfold_front = False
             elif self.tip_t >= 1.10:
-                # Still stuck near flat-back (e.g., wide Pi 5 top electronics box):
-                # rock in the opposite direction to break dead-center equilibrium!
                 self.mirror = not self.mirror
                 self.tip_t = 0.0
                 self.tip_rock_flips += 1
@@ -159,25 +177,38 @@ class AlgorithmicRecoveryController:
             q_tgt = self.p_tip_r if self.mirror else self.p_tip_l
             return q_tgt.astype(np.float32), False
 
-        # Early Upright Catch: the instant chassis reaches upright (tilt < 25 deg) during push-up,
-        # abort remaining kick keyframes and immediately unfold all 4 legs to neutral catch!
-        if (not self.catching_neutral) and (self.t_sched >= 0.65) and (tilt_deg < 25.0):
+        # Early Upright Catch: trigger as soon as chassis crosses tilt < 28 deg during push-up
+        if (not self.catching_neutral) and (self.t_sched >= 0.65) and (tilt_deg < 28.0):
             self.catching_neutral = True
+            self.catch_t = 0.0
+            self.catch_fall_t = 0.0
 
         if self.catching_neutral:
-            # If robot tipped back over during catch, resume recovery cleanly
-            if tilt_deg > 50.0:
-                self.catching_neutral = False
-                self.mirror = bool(gy < 0.0)
-                self.in_tip = tilt_deg >= 135.0
-                self.tip_t = 0.0
-                self.t_sched = 0.0
-                self.retry_count += 1
+            # Debounced retry guard (0.35 s): ignore brief landing bounces so legs never tuck mid-catch!
+            if tilt_deg > 55.0:
+                self.catch_fall_t += dt
+                if self.catch_fall_t >= 0.35:
+                    self.catching_neutral = False
+                    self.pre_unfold_front = False
+                    self.catch_t = 0.0
+                    self.catch_fall_t = 0.0
+                    self.mirror = bool(gy < 0.0)
+                    self.in_tip = tilt_deg >= 135.0
+                    self.tip_t = 0.0
+                    self.t_sched = 0.0
+                    self.retry_count += 1
+                    q_retry = self.p_tip_r if self.mirror else self.p_tip_l
+                    return (q_retry if self.in_tip else np.zeros(12, dtype=np.float32)).astype(np.float32), False
             else:
-                return np.zeros(12, dtype=np.float32), True
+                self.catch_fall_t = 0.0
 
-        # Guard during early side-prep (t < 0.70): if chassis is clearly lying on the opposite side
-        # from `self.mirror`, immediately adopt the true downhill side so we never push back onto back!
+            self.catch_t += dt
+            # Blend from anti-pitchover brace (front slightly forward, rear crouched) -> 0.0 neutral over 0.24s
+            brace_w = max(0.0, 1.0 - self.catch_t / 0.24)
+            q_catch = (brace_w * self.p_catch_brace).astype(np.float32)
+            return q_catch, (self.catch_t >= 0.16)
+
+        # Guard during early side-prep (t < 0.70): adopt true downhill side if tilted opposite
         if self.t_sched < 0.70 and abs(gy) > 0.35 and (bool(gy < 0.0) != self.mirror):
             self.mirror = bool(gy < 0.0)
 
@@ -189,7 +220,20 @@ class AlgorithmicRecoveryController:
         t1 = float(self.t_knots[idx_hi])
         alpha = (t_c - t0) / max(1e-6, t1 - t0)
         q_table = self.q_r if self.mirror else self.q_l
-        q_tgt = (1.0 - alpha) * q_table[idx_lo] + alpha * q_table[idx_hi]
+        q_tgt = ((1.0 - alpha) * q_table[idx_lo] + alpha * q_table[idx_hi]).copy()
+
+        # Pre-Unfold Downhill Front Leg: wait until chassis has clearly passed the roll tipping point
+        # (tilt < 36 deg and t_sched >= 1.10) so FL/FR unfolds into open space rather than jamming
+        # into the floor on the downhill side, giving a ~0.12s head start before upright catch!
+        if (not self.pre_unfold_front) and (self.t_sched >= 1.10) and (tilt_deg < 36.0):
+            self.pre_unfold_front = True
+        if self.pre_unfold_front:
+            tucked_front = "fr" if self.mirror else "fl"
+            sh_i, th_i, uk_i = self._leg_indices[tucked_front]
+            q_tgt[sh_i] = 0.0
+            q_tgt[th_i] = -0.18
+            q_tgt[uk_i] = -0.04
+
         self.t_sched += dt_eff
 
         # Retry if still tilted after completing schedule
@@ -198,7 +242,10 @@ class AlgorithmicRecoveryController:
             self.in_tip = tilt_deg >= 135.0
             self.tip_t = 0.0
             self.t_sched = 0.0
+            self.pre_unfold_front = False
             self.catching_neutral = False
+            self.catch_t = 0.0
+            self.catch_fall_t = 0.0
             self.retry_count += 1
 
         ready_for_handoff = self.catching_neutral or (self.t_sched >= 2.05)
@@ -238,13 +285,45 @@ class RLRecoveryController:
         self._history = TermMajorHistoryBuffer(term_specs, history_length)
         self._last_action = np.zeros(12, dtype=np.float32)
 
+        # Same-side 2-leg breakout poses (anti-stall failsafe if real flat-back ever stalls > 1.5s)
+        idx = {n: i for i, n in enumerate(self.active_joint_names)}
+
+        def _make_same_side_kick(side: str) -> np.ndarray:
+            v = np.zeros(12, dtype=np.float32)
+            # Push strongly with BOTH legs on `side` outward & folded up, tuck opposite legs inward
+            for leg in ("fl", "fr", "bl", "br"):
+                sgn = +1.0 if leg in ("fl", "fr") else -1.0
+                on_push_side = (side == "left" and leg in ("fl", "bl")) or (side == "right" and leg in ("fr", "br"))
+                if on_push_side:
+                    sh_out, th, uk = +1.40, +1.70, +1.74
+                else:
+                    sh_out = -0.35 if leg in ("fl", "fr") else -0.25
+                    th, uk = +1.35, +1.65
+                v[idx[f"{leg}_shoulder_joint"]] = sgn * sh_out
+                v[idx[f"{leg}_thigh_joint"]] = th
+                v[idx[f"{leg}_upperknee_joint"]] = uk
+            return v
+
+        self._kick_left = _make_same_side_kick("left")
+        self._kick_right = _make_same_side_kick("right")
+        self._upside_stall_t = 0.0
+        self._breakout_t = 0.0
+        self._in_breakout = False
+        self._breakout_side = "left"
+        self.breakout_count = 0
+
     def reset(self, projected_gravity: np.ndarray) -> None:
-        del projected_gravity
+        g = np.asarray(projected_gravity, dtype=np.float32).reshape(3)
         self._history.reset()
         self._last_action.fill(0.0)
+        self._upside_stall_t = 0.0
+        self._breakout_t = 0.0
+        self._in_breakout = False
+        self._breakout_side = "right" if float(g[1]) < 0.0 else "left"
+        self.breakout_count = 0
 
     def current_max_delta(self) -> float:
-        return self.max_delta_per_step
+        return max(self.max_delta_per_step, 0.12 * min(1.0, self.speed_scale)) if self._in_breakout else self.max_delta_per_step
 
     def step(
         self,
@@ -252,7 +331,37 @@ class RLRecoveryController:
         base_ang_vel: np.ndarray,
         dt: float = 0.02,
     ) -> Tuple[np.ndarray, bool]:
-        del dt
+        g = np.asarray(projected_gravity, dtype=np.float32).reshape(3)
+        w = np.asarray(base_ang_vel, dtype=np.float32).reshape(3)
+        tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(-g[2])))))
+
+        # Failsafe: if robot stalls flat upside-down (tilt > 148d & |wx| < 0.35 rad/s) for >= 1.5s,
+        # inject a brief same-side 2-leg roll kick (zero diagonal cancellation!) to break symmetry.
+        if self._in_breakout:
+            self._breakout_t += dt
+            if tilt_deg < 142.0 or abs(float(w[0])) > 1.2 or self._breakout_t >= 0.70:
+                self._in_breakout = False
+                self._breakout_t = 0.0
+                self._upside_stall_t = 0.0
+                self._breakout_side = "right" if self._breakout_side == "left" else "left"
+                self._history.reset()
+                self._last_action.fill(0.0)
+            else:
+                q_kick = self._kick_left if self._breakout_side == "left" else self._kick_right
+                return q_kick.copy(), False
+        else:
+            if tilt_deg > 148.0 and abs(float(w[0])) < 0.35:
+                self._upside_stall_t += dt
+                if self._upside_stall_t >= 1.50:
+                    self._in_breakout = True
+                    self._breakout_t = 0.0
+                    self._upside_stall_t = 0.0
+                    self.breakout_count += 1
+                    q_kick = self._kick_left if self._breakout_side == "left" else self._kick_right
+                    return q_kick.copy(), False
+            else:
+                self._upside_stall_t = 0.0
+
         obs_vec = self._history.append_and_flatten(
             {
                 "base_ang_vel": base_ang_vel,

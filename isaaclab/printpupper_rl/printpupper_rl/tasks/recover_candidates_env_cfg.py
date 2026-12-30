@@ -143,6 +143,26 @@ class PrintpupperRecASmoothEnergyEnvCfg(PrintpupperRecoverEnvCfg):
         self.rewards.stand_pose_upright.weight = 7.0
         self.rewards.settle_recovered.weight = 5.0
 
+        # Anti-flat-back local minimum: reward decisive same-side roll breakout |wx| and
+        # penalize diagonal FL+BR opposition when upside-down, under wider Pi 5 COM/friction DR!
+        self.rewards.upside_down_roll_rate = RewTerm(
+            func=mdp.upside_down_roll_rate_reward,
+            weight=3.5,
+            params={"asset_cfg": SceneEntityCfg("robot")},
+        )
+        self.rewards.upside_down_diag_cancel = RewTerm(
+            func=mdp.upside_down_diagonal_cancel_penalty,
+            weight=-1.2,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=ACTIVE_JOINT_EXPR)},
+        )
+        self.events.physics_material.params["static_friction_range"] = (0.35, 1.40)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.30, 1.20)
+        self.events.base_com.params["com_range"] = {
+            "x": (-0.025, 0.015),
+            "y": (-0.018, 0.018),
+            "z": (-0.015, 0.035),
+        }
+
 
 @configclass
 class PrintpupperRecASmoothEnergyEnvCfg_PLAY(PrintpupperRecASmoothEnergyEnvCfg):
@@ -185,6 +205,26 @@ class PrintpupperRecBStrictLinkageEnvCfg(PrintpupperRecoverEnvCfg):
         # Crisp neutral horizontal 4-foot standing
         self.rewards.stand_pose_upright.weight = 7.0
         self.rewards.settle_recovered.weight = 5.0
+
+        # Anti-flat-back local minimum: reward decisive same-side roll breakout |wx| and
+        # penalize diagonal FL+BR opposition when upside-down, under wider Pi 5 COM/friction DR!
+        self.rewards.upside_down_roll_rate = RewTerm(
+            func=mdp.upside_down_roll_rate_reward,
+            weight=3.5,
+            params={"asset_cfg": SceneEntityCfg("robot")},
+        )
+        self.rewards.upside_down_diag_cancel = RewTerm(
+            func=mdp.upside_down_diagonal_cancel_penalty,
+            weight=-1.2,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=ACTIVE_JOINT_EXPR)},
+        )
+        self.events.physics_material.params["static_friction_range"] = (0.35, 1.40)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.30, 1.20)
+        self.events.base_com.params["com_range"] = {
+            "x": (-0.025, 0.015),
+            "y": (-0.018, 0.018),
+            "z": (-0.015, 0.035),
+        }
 
 
 @configclass

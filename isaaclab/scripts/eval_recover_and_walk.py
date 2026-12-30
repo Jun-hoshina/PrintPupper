@@ -34,6 +34,8 @@ from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser(description="Benchmark & record Recovery -> CandC-Rough Walk handoff.")
 parser.add_argument("--recover_mode", type=str, required=True, choices=["algo", "recB", "recD"])
+parser.add_argument("--checkpoint", type=Path, default=None, help="Optional explicit RL recovery checkpoint .pt path.")
+parser.add_argument("--label", type=str, default=None, help="Optional custom HUD label for videos.")
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--friction", type=float, default=0.80)
 parser.add_argument("--walk_vx", type=float, default=0.22, help="Forward command [m/s] after handoff.")
@@ -58,7 +60,16 @@ from rsl_rl.runners import OnPolicyRunner
 import isaaclab.utils.math as math_utils
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 
+from rl.joint_mapping import (
+    DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    RECOVERY_PER_JOINT_LIMITS_RAD,
+    RECOVERY_SAFE_LIMITS_RAD,
+    build_joint_limit_arrays,
+    build_leg_thigh_knee_pairs,
+    clamp_sim_deltas_with_link_guard,
+)
 from rl.policy_numpy import NumpyMLPPolicy
+from rl.recovery_controller import AlgorithmicRecoveryController as DeployedAlgoController
 import printpupper_rl  # noqa: F401
 from printpupper_rl.tasks.agents.rsl_rl_ppo_cfg import (
     PrintpupperRecBPPORunnerCfg,
@@ -254,22 +265,28 @@ def main() -> None:
         rec_scale, rec_ema, rec_max_delta = 1.35, 0.40, 0.09
         rec_task_id = "Printpupper-RecB-StrictLinkage-Play-v0"
         rec_agent_cfg = PrintpupperRecBPPORunnerCfg()
-        rec_ckpt = sorted((LOGS_ROOT / "printpupper_recB_strict_linkage").glob("*_from_base/model_*.pt"))[-1]
-        label = "RecB + CandC-Walk"
+        if args_cli.checkpoint is not None:
+            rec_ckpt = args_cli.checkpoint
+        else:
+            rec_ckpt = sorted((LOGS_ROOT / "printpupper_recB_strict_linkage").glob("*/model_*.pt"))[-1]
+        label = args_cli.label or "RecB + CandC-Walk"
     elif args_cli.recover_mode == "recD":
         env_cfg = PrintpupperRecDKeyframeGuidedEnvCfg_PLAY()
         rec_scale, rec_ema, rec_max_delta = 1.35, 0.45, 0.12
         rec_task_id = "Printpupper-RecD-KeyframeGuided-Play-v0"
         rec_agent_cfg = PrintpupperRecDPPORunnerCfg()
-        rec_ckpt = sorted((LOGS_ROOT / "printpupper_recD_keyframe_guided").glob("*_from_base/model_*.pt"))[-1]
-        label = "RecD + CandC-Walk"
+        if args_cli.checkpoint is not None:
+            rec_ckpt = args_cli.checkpoint
+        else:
+            rec_ckpt = sorted((LOGS_ROOT / "printpupper_recD_keyframe_guided").glob("*_from_base/model_*.pt"))[-1]
+        label = args_cli.label or "RecD + CandC-Walk"
     else:
         env_cfg = PrintpupperRecoverEnvCfg_PLAY()
         rec_scale, rec_ema, rec_max_delta = 1.0, 0.50, 0.10
         rec_task_id = "Printpupper-Recover-Play-v0"
         rec_agent_cfg = None
         rec_ckpt = None
-        label = "Algorithmic + CandC-Walk"
+        label = args_cli.label or "Algo v4 + CandC-Walk"
 
     env_cfg.scene.num_envs = n_envs
     env_cfg.episode_length_s = 12.0  # Plenty of time for recovery + stand + 3s walk without auto-reset!
@@ -290,10 +307,13 @@ def main() -> None:
         env_cfg.viewer.lookat = (0.0, 0.0, 0.04)
         env_cfg.viewer.resolution = (960, 540)
 
-    # Pass raw radians directly into PhysX (1-step 20ms delay DR matched to deployment)
+    # Pass raw radians directly into PhysX (1-step 20ms delay DR matched to deployment);
+    # anti-windup + 4-bar link diff guard are applied explicitly below identically to Pi 5!
     env_cfg.actions.joint_pos.scale = 1.0
     env_cfg.actions.joint_pos.ema_alpha = 1.0
     env_cfg.actions.joint_pos.max_delta_per_step = 0.0
+    env_cfg.actions.joint_pos.clamp_to_joint_limits = False
+    env_cfg.actions.joint_pos.max_link_diff_rad = 0.0
     env_cfg.actions.joint_pos.min_delay = 1
     env_cfg.actions.joint_pos.max_delay = 1
 
@@ -318,7 +338,9 @@ def main() -> None:
     else:
         vec_env = None
 
-    algo_ctrl = AlgorithmicRecoveryController(active_names, raw_env.device)
+    deployed_algos = [DeployedAlgoController(active_names, speed_scale=1.0) for _ in range(n_envs)]
+    rec_lows, rec_highs = build_joint_limit_arrays(active_names, RECOVERY_SAFE_LIMITS_RAD, RECOVERY_PER_JOINT_LIMITS_RAD)
+    rec_tk_pairs = build_leg_thigh_knee_pairs(active_names)
 
     with ANCHORS_PATH.open("r", encoding="utf-8") as f:
         anchors = json.load(f)
@@ -354,8 +376,9 @@ def main() -> None:
         for mode_key, mode_label, video_secs in MODES:
             raw_env.event_manager.get_term_cfg("reset_base").params["mode"] = mode_key
             env.reset()
-            g0 = robot.data.projected_gravity_b
-            algo_ctrl.reset(g0)
+            g0 = robot.data.projected_gravity_b.cpu().numpy().astype(np.float32)
+            for i_e in range(n_envs):
+                deployed_algos[i_e].reset(g0[i_e])
             rec_hist.reset()
             walk_hist.reset()
 
@@ -385,12 +408,32 @@ def main() -> None:
                 z = robot.data.root_pos_w[:, 2].cpu().numpy()
                 trunk_f = torch.linalg.norm(sensor.data.net_forces_w[:, trunk_id, :], dim=-1).cpu().numpy()
 
+                # Compute recovery targets for envs in phase 0 (exact Pi 5 deployed logic!)
+                algo_ready = np.ones(n_envs, dtype=bool)
+                algo_slew = np.full(n_envs, rec_max_delta, dtype=np.float32)
+                if args_cli.recover_mode == "algo":
+                    raw_rec_q = np.zeros((n_envs, 12), dtype=np.float32)
+                    for i_e in range(n_envs):
+                        rq, rdy = deployed_algos[i_e].step(g_b[i_e], ang_b[i_e], dt)
+                        raw_rec_q[i_e] = rq
+                        algo_ready[i_e] = rdy
+                        algo_slew[i_e] = deployed_algos[i_e].current_max_delta()
+                else:
+                    rec_obs_np = rec_hist.append_and_flatten(
+                        {"base_ang_vel": ang_b, "projected_gravity": g_b, "actions": last_rec_act}
+                    )
+                    with torch.no_grad():
+                        obs_td = {"policy": torch.from_numpy(rec_obs_np).to(raw_env.device)}
+                        from tensordict import TensorDict
+                        act_t = rec_policy(TensorDict({"policy": obs_td["policy"]}, batch_size=[n_envs]))
+                    act_np = act_t.cpu().numpy().astype(np.float32)
+                    last_rec_act = np.where((phase == 0)[:, None], act_np, 0.0)
+                    raw_rec_q = act_np * rec_scale
+
                 # 1) Check transition 0 (RECOVER) -> 1 (BLEND_NEUTRAL)
                 ok_up = (tilt < 18.0) & (z > 0.135) & (trunk_f <= 1.0)
                 if args_cli.recover_mode == "algo":
-                    # Wait until algo trajectory reaches neutral unfold (t >= 2.15s) or already prone
-                    algo_done = (algo_ctrl.t_sched.cpu().numpy() >= 2.15)
-                    ok_up = ok_up & algo_done
+                    ok_up = ok_up & algo_ready
                 upright_streak = np.where((phase == 0) & ok_up, upright_streak + 1, 0)
                 to_blend = (phase == 0) & (upright_streak >= 10)
                 if np.any(to_blend):
@@ -427,22 +470,6 @@ def main() -> None:
                         },
                     )
 
-                # Compute recovery targets for envs in phase 0
-                if args_cli.recover_mode == "algo":
-                    raw_rec_q = algo_ctrl.step(g_b_t, dt).cpu().numpy().astype(np.float32)
-                else:
-                    rec_obs_np = rec_hist.append_and_flatten(
-                        {"base_ang_vel": ang_b, "projected_gravity": g_b, "actions": last_rec_act}
-                    )
-                    with torch.no_grad():
-                        obs_td = {"policy": torch.from_numpy(rec_obs_np).to(raw_env.device)}
-                        # RSL-RL 5.0 expects TensorDict-like or raw obs tensor
-                        from tensordict import TensorDict
-                        act_t = rec_policy(TensorDict({"policy": obs_td["policy"]}, batch_size=[n_envs]))
-                    act_np = act_t.cpu().numpy().astype(np.float32)
-                    last_rec_act = np.where((phase == 0)[:, None], act_np, 0.0)
-                    raw_rec_q = act_np * rec_scale
-
                 # Compute CandC-Rough walking targets for envs in phase 3
                 cmd_np = np.zeros((n_envs, 3), dtype=np.float32)
                 cmd_np[:, 0] = args_cli.walk_vx
@@ -461,12 +488,20 @@ def main() -> None:
                 last_walk_act = np.where((phase == 3)[:, None], walk_raw, 0.0)
                 raw_walk_q = walk_raw * walk_scale
 
-                # Assemble per-env filtered target smoothly with zero jump across phase transitions
+                # Assemble per-env filtered target smoothly with exact Pi 5 anti-windup + 4-bar link diff guard!
                 next_q = filtered_q.copy()
                 m0 = phase == 0
                 if np.any(m0):
-                    t_q = rec_ema * raw_rec_q[m0] + (1.0 - rec_ema) * filtered_q[m0]
-                    next_q[m0] = filtered_q[m0] + np.clip(t_q - filtered_q[m0], -rec_max_delta, rec_max_delta)
+                    for i_e in np.nonzero(m0)[0]:
+                        rq_c = clamp_sim_deltas_with_link_guard(
+                            raw_rec_q[i_e], rec_lows, rec_highs, rec_tk_pairs, DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD
+                        )
+                        t_q = rec_ema * rq_c + (1.0 - rec_ema) * filtered_q[i_e]
+                        slew = float(algo_slew[i_e])
+                        nq = filtered_q[i_e] + np.clip(t_q - filtered_q[i_e], -slew, slew)
+                        next_q[i_e] = clamp_sim_deltas_with_link_guard(
+                            nq, rec_lows, rec_highs, rec_tk_pairs, DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD
+                        )
 
                 m1 = phase == 1
                 if np.any(m1):

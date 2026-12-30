@@ -509,6 +509,49 @@ def canonical_recovery_keyframe_reward(
     return torch.exp(-err_sq / 6.0)
 
 
+def upside_down_roll_rate_reward(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Reward generating decisive roll angular velocity |wx| when lying upside-down (tilt > 127 deg)."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    gz = asset.data.projected_gravity_b[:, 2]  # +1.0 = flat upside-down
+    gate = torch.clamp((gz - 0.60) / 0.25, min=0.0, max=1.0)
+    wx_abs = torch.clamp(torch.abs(asset.data.root_ang_vel_b[:, 0]), max=3.0) / 3.0
+    return gate * wx_abs
+
+
+def upside_down_diagonal_cancel_penalty(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Penalize diagonal shoulder opposition (e.g. FL+BR outward cancelling roll torque) when upside-down.
+
+    Forces coordinated same-side 2-leg roll push (FL+BL together or FR+BR together) so the robot
+    never stalls in a flat-back diagonal local minimum on high-friction real surfaces.
+    """
+    asset: Articulation = env.scene[asset_cfg.name]
+    cache_attr = "_pp_rec_sh_idx"
+    if not hasattr(env, cache_attr):
+        jnames = [asset.joint_names[i] for i in asset_cfg.joint_ids]
+        idx_map = {n: k for k, n in enumerate(jnames)}
+        setattr(env, cache_attr, idx_map)
+    idx = getattr(env, cache_attr)
+
+    gz = asset.data.projected_gravity_b[:, 2]
+    gate = torch.clamp((gz - 0.60) / 0.25, min=0.0, max=1.0)
+    q = asset.data.joint_pos[:, asset_cfg.joint_ids]
+
+    # Outward-positive shoulder angles (FL/FR + = outward, BL/BR - = outward)
+    fl_out = q[:, idx["fl_shoulder_joint"]]
+    fr_out = q[:, idx["fr_shoulder_joint"]]
+    bl_out = -q[:, idx["bl_shoulder_joint"]]
+    br_out = -q[:, idx["br_shoulder_joint"]]
+
+    same_side_mismatch = torch.square(fl_out - bl_out) + torch.square(fr_out - br_out)
+    return gate * same_side_mismatch
+
+
 ##
 # Terminations
 ##
