@@ -40,6 +40,7 @@ from rl.imu_adapter import MockIMUAdapter, PrintPupperIMUAdapter
 from rl.joint_mapping import (
     DEFAULT_CALIB_REF_ANGLES_RAD,
     DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    DEFAULT_RECOVERY_MAX_PIN_DIST_M,
     DEFAULT_SAFE_LIMITS_RAD,
     RECOVERY_PER_JOINT_LIMITS_RAD,
     RECOVERY_SAFE_LIMITS_RAD,
@@ -202,7 +203,13 @@ def main() -> int:
         "--max-link-diff-deg",
         type=float,
         default=round(math.degrees(DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD), 1),
-        help="Max allowed |upperknee - thigh| spread [deg] during recovery (default 28.6 deg = 0.50 rad).",
+        help="Max allowed |upperknee - thigh| spread [deg] during recovery (default 27.5 deg = 0.48 rad).",
+    )
+    parser.add_argument(
+        "--max-pin-dist-mm",
+        type=float,
+        default=round(DEFAULT_RECOVERY_MAX_PIN_DIST_M * 1000.0, 1),
+        help="Max allowed 4-bar pin distance |P1(uk)-Kc(th)| [mm] (default 137.0 mm / 150 mm -> mu<=131 deg).",
     )
     parser.add_argument(
         "--unwind-s",
@@ -263,6 +270,7 @@ def main() -> int:
 
     recover_enabled = args.recover != "none"
     max_link_diff_rad = math.radians(max(5.0, float(args.max_link_diff_deg)))
+    max_pin_dist_m = max(0.110, min(0.142, float(args.max_pin_dist_mm) / 1000.0))
     recover_mapper: JointMapper | None = None
     supervisor: RecoverySupervisor | None = None
     if recover_enabled:
@@ -270,7 +278,7 @@ def main() -> int:
         print(
             f"[RL] Fall recovery enabled: mode={args.recover} | recover_only={args.recover_only} | "
             f"speed={args.recover_speed:.2f} | max_link_diff={args.max_link_diff_deg:.1f}deg | "
-            f"PWM clamp=[{pmin}, {pmax}] us"
+            f"max_pin_dist={max_pin_dist_m*1000:.1f}mm | PWM clamp=[{pmin}, {pmax}] us"
         )
         recover_mapper = JointMapper(
             joint_names=joint_names,
@@ -280,6 +288,7 @@ def main() -> int:
             per_joint_limits_rad=RECOVERY_PER_JOINT_LIMITS_RAD,
             max_step_rad=0.15,
             max_link_diff_rad=max_link_diff_rad,
+            max_pin_dist_m=max_pin_dist_m,
         )
         if args.recover == "algo":
             rec_ctrl = AlgorithmicRecoveryController(joint_names, speed_scale=args.recover_speed)
@@ -295,6 +304,7 @@ def main() -> int:
             recover_only=args.recover_only,
             max_recover_s=args.max_recover_secs,
             max_link_diff_rad=max_link_diff_rad,
+            max_pin_dist_m=max_pin_dist_m,
         )
 
     imu = MockIMUAdapter() if args.mock_imu else PrintPupperIMUAdapter(calibrate=False)

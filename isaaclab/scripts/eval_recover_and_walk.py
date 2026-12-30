@@ -62,6 +62,7 @@ from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 
 from rl.joint_mapping import (
     DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    DEFAULT_RECOVERY_MAX_PIN_DIST_M,
     RECOVERY_PER_JOINT_LIMITS_RAD,
     RECOVERY_SAFE_LIMITS_RAD,
     build_joint_limit_arrays,
@@ -282,11 +283,11 @@ def main() -> None:
         label = args_cli.label or "RecD + CandC-Walk"
     else:
         env_cfg = PrintpupperRecoverEnvCfg_PLAY()
-        rec_scale, rec_ema, rec_max_delta = 1.0, 0.50, 0.10
+        rec_scale, rec_ema, rec_max_delta = 1.0, 0.85, 0.11
         rec_task_id = "Printpupper-Recover-Play-v0"
         rec_agent_cfg = None
         rec_ckpt = None
-        label = args_cli.label or "Algo v4 + CandC-Walk"
+        label = args_cli.label or "Algo v5 + CandC-Walk"
 
     env_cfg.scene.num_envs = n_envs
     env_cfg.episode_length_s = 12.0  # Plenty of time for recovery + stand + 3s walk without auto-reset!
@@ -339,6 +340,9 @@ def main() -> None:
         vec_env = None
 
     deployed_algos = [DeployedAlgoController(active_names, speed_scale=1.0) for _ in range(n_envs)]
+    if args_cli.recover_mode == "algo":
+        rec_ema = deployed_algos[0].ema_alpha
+        rec_max_delta = deployed_algos[0].max_delta_per_step
     rec_lows, rec_highs = build_joint_limit_arrays(active_names, RECOVERY_SAFE_LIMITS_RAD, RECOVERY_PER_JOINT_LIMITS_RAD)
     rec_tk_pairs = build_leg_thigh_knee_pairs(active_names)
 
@@ -414,7 +418,7 @@ def main() -> None:
                 if args_cli.recover_mode == "algo":
                     raw_rec_q = np.zeros((n_envs, 12), dtype=np.float32)
                     for i_e in range(n_envs):
-                        rq, rdy = deployed_algos[i_e].step(g_b[i_e], ang_b[i_e], dt)
+                        rq, rdy = deployed_algos[i_e].step(g_b[i_e], ang_b[i_e], dt, current_sim_deltas=filtered_q[i_e])
                         raw_rec_q[i_e] = rq
                         algo_ready[i_e] = rdy
                         algo_slew[i_e] = deployed_algos[i_e].current_max_delta()
@@ -494,13 +498,15 @@ def main() -> None:
                 if np.any(m0):
                     for i_e in np.nonzero(m0)[0]:
                         rq_c = clamp_sim_deltas_with_link_guard(
-                            raw_rec_q[i_e], rec_lows, rec_highs, rec_tk_pairs, DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD
+                            raw_rec_q[i_e], rec_lows, rec_highs, rec_tk_pairs,
+                            DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD, DEFAULT_RECOVERY_MAX_PIN_DIST_M,
                         )
                         t_q = rec_ema * rq_c + (1.0 - rec_ema) * filtered_q[i_e]
                         slew = float(algo_slew[i_e])
                         nq = filtered_q[i_e] + np.clip(t_q - filtered_q[i_e], -slew, slew)
                         next_q[i_e] = clamp_sim_deltas_with_link_guard(
-                            nq, rec_lows, rec_highs, rec_tk_pairs, DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD
+                            nq, rec_lows, rec_highs, rec_tk_pairs,
+                            DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD, DEFAULT_RECOVERY_MAX_PIN_DIST_M,
                         )
 
                 m1 = phase == 1

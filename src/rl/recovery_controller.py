@@ -2,20 +2,23 @@
 
 Zero PyTorch / Isaac Lab dependencies (runs in < 0.2 ms at 50 Hz on Pi 5 Python 3.13).
 
-Provides two mutually selectable recovery backends that both hand off cleanly through
-a smooth neutral blend + calm standing pause into the trained walking policy:
+Enforces BOTH CAD-verified collision-free joint limits AND exact non-parallel 4-bar pin
+distance projection (|P1(uk) - Kc(th)| <= 137 mm -> mu <= 131 deg, tensile amplification
+<= 1.33x, >= 16 deg dynamic servo-lag margin before the 150 mm snap singularity) so 3D-printed
+lowerknee links cannot be stretched/broken.
+
+Provides two selectable recovery backends handing off smoothly into the trained walking policy:
   1. AlgorithmicRecoveryController ("algo", non-RL):
-       - IMU-confirmed UPSIDE_TIP (waits for actual roll |g_y| > 0.25 & tilt < 150 deg, with
-         alternating-direction rocking if flat-back stasis exceeds 1.10 s so it never locks
-         the wrong mirror side).
-       - Early Upright Catch: the instant tilt < 25 deg during push-up, aborts further kicking
-         and rapidly unfolds all 4 legs (especially the tucked FL/FR leg) to neutral catch so
-         the chassis never tips over on 3 legs.
-       - Conservative 4-bar linkage spread (|upperknee - thigh| <= 0.50 rad) across all knots.
+       - IMU-confirmed UPSIDE_TIP with alternating flat-back rocking.
+       - Early Pre-Unfold (tilt < 55 deg & t >= 0.70s) of tucked front leg.
+       - Front-Gated Anti-Pitchover Catch: holds rear legs crouched (+0.55 rad) until BOTH front
+         legs actually deploy (< +0.35 rad), then smoothly stands up to 0.0 neutral, with 0.35s
+         landing-bounce debounce.
   2. RLRecoveryController ("recB", RL):
-       - Exported RecB strict 4-bar linkage margin MLP policy (`printpupper_recB_strict_linkage.npz`).
-       - Strict per-step anti-windup joint-limit & link-diff clipping inside RecoverySupervisor
-         so filtered targets NEVER accumulate past physical servo limits.
+       - Exported tensile-safe RecB policy (`printpupper_recB_strict_linkage.npz`).
+       - Strict per-step anti-windup + pin-distance guard inside RecoverySupervisor.
+       - Pure tilt-hysteresis upside-down breakout guard (tilt > 145 deg for 1.50s, no |wx| reset,
+         resets only when tilt < 130 deg) injecting a safe same-side 2-leg roll kick.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ import numpy as np
 
 from rl.joint_mapping import (
     DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    DEFAULT_RECOVERY_MAX_PIN_DIST_M,
     RECOVERY_PER_JOINT_LIMITS_RAD,
     RECOVERY_SAFE_LIMITS_RAD,
     build_joint_limit_arrays,
@@ -39,18 +43,15 @@ from rl.policy_numpy import NumpyMLPPolicy, TermMajorHistoryBuffer
 
 
 class AlgorithmicRecoveryController:
-    """Pure algorithmic (non-RL) closed-loop IMU self-righting controller.
-
-    All waypoints stay within safe 4-bar linkage spread (|uk - th| <= 0.45 rad) and end at 0.0 rad.
-    """
+    """Pure algorithmic (non-RL) closed-loop IMU self-righting controller (tensile-safe v5)."""
 
     def __init__(self, active_joint_names: List[str], speed_scale: float = 1.0) -> None:
         if len(active_joint_names) != 12:
             raise ValueError(f"Expected 12 active joints, got {len(active_joint_names)}")
         self.active_joint_names = list(active_joint_names)
         self.speed_scale = float(np.clip(speed_scale, 0.35, 1.25))
-        self.ema_alpha = 0.50
-        self.max_delta_per_step = 0.10 * min(1.0, self.speed_scale)
+        self.ema_alpha = 0.85
+        self.max_delta_per_step = 0.11 * min(1.0, self.speed_scale)
         # Faster catch slew when pre-unfolding tucked front leg or bracing against nose-dive
         self.catch_max_delta_per_step = 0.16 * min(1.0, self.speed_scale)
 
@@ -78,30 +79,37 @@ class AlgorithmicRecoveryController:
                     m[i1], m[i2] = v[i2], v[i1]
             return m
 
-        # Asymmetric back-tipping pose strictly inside CAD collision-free limits:
-        #   fl/fr sh_out in [-0.40, +1.45], bl/br sh_out in [-0.30, +1.45], th in [-0.95,+1.75], uk in [-0.90,+1.75]
-        self.p_tip_l = make_pose(
-            (+1.42, +1.72, +1.75),
-            (-0.40, +1.72, +1.75),
-            (+1.42, +1.72, +1.75),
-            (+0.20, +1.25, +1.60),
-        )
-        self.p_tip_r = mirror_lr(self.p_tip_l)
+        # Tensile-safe dynamic back-tipping keyframes (0.00 -> 0.85s):
+        # Asymmetric wind-up (FL+BL swing outward +1.38 while FR+BR tuck inward -0.40/-0.28)
+        # followed by inward sweep of FL+BL + outward BR leverage -> reliably tips flat-back
+        # onto the left side (gy > +0.85, tilt < 120 deg) in 0.80s!
+        # Every knot obeys th <= +1.55, uk <= +1.80, d <= 136 mm (mu <= 129 deg, >= 17 deg lag margin!).
+        tip_keyframes_l = [
+            (0.00, make_pose((+0.09, +0.09, +0.09), (-0.09, +0.09, +0.09), (+0.09, +0.07, +0.09), (-0.09, -0.09, +0.06))),
+            (0.12, make_pose((+0.64, +0.64, +0.64), (-0.40, +0.64, +0.64), (+0.64, +0.62, +0.64), (-0.28, +0.46, +0.61))),
+            (0.30, make_pose((+1.38, +1.39, +1.48), (-0.40, +1.39, +1.48), (+1.38, +1.38, +1.47), (+0.43, +1.26, +1.41))),
+            (0.45, make_pose((+1.04, +1.55, +1.80), (-0.40, +1.50, +1.80), (+0.92, +1.39, +1.77), (+1.10, +1.50, +1.68))),
+            (0.62, make_pose((+0.65, +1.55, +1.80), (-0.40, +1.10, +1.58), (+0.66, +1.50, +1.80), (+1.45, +1.52, +1.79))),
+            (0.82, make_pose((+0.10, +1.55, +1.80), (-0.40, +0.35, +0.83), (+0.88, +1.30, +1.77), (+1.05, +1.18, +1.65))),
+            (1.00, make_pose((-0.39, +1.55, +1.80), (+0.50, -0.52, -0.04), (+1.44, +0.68, +1.16), (+0.19, +0.41, +0.89))),
+        ]
+        self.tip_t_knots = np.array([t for t, _ in tip_keyframes_l], dtype=np.float32)
+        self.tip_q_l = np.stack([q for _, q in tip_keyframes_l], axis=0)
+        self.tip_q_r = np.stack([mirror_lr(q) for _, q in tip_keyframes_l], axis=0)
+        self.p_tip_l = self.tip_q_l[4].copy()
+        self.p_tip_r = self.tip_q_r[4].copy()
 
-        # CAD + real-hardware collision-free side-push keyframes (100% inside green zone on all 4 legs!).
-        # RecoverySupervisor enforces per-joint limits + |uk - th| <= 0.48 rad cleanly on every tick,
-        # and Early Upright Catch aborts t>=1.28 kicking the instant tilt < 25 deg so FL unfolds immediately!
+        # Tensile-safe & CAD-collision-free side-lift keyframes (outward-first fold -> tuck FL -> strong FR+BL kick).
+        # Every knot obeys th <= +1.55, uk <= +1.80, d <= 136 mm (mu <= 129 deg, >= 17 deg dynamic servo-lag margin!).
         keyframes_l = [
             (0.00, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
-            (0.40, make_pose((+1.38, +1.70, +1.74), (-0.40, +1.65, +1.74), (+1.16, +1.65, +1.74), (+0.30, +1.20, +1.55))),
-            (0.62, make_pose((+0.60, +1.72, +1.75), (-0.40, +1.15, +1.60), (+0.30, +1.70, +1.75), (+1.20, +1.15, +1.60))),
-            (0.84, make_pose((-0.20, +1.72, +1.75), (-0.40, +0.95, +1.42), (+0.20, +1.30, +1.72), (+1.25, +1.15, +1.62))),
-            (1.06, make_pose((-0.40, +1.72, +1.75), (-0.40, +0.85, +1.05), (+1.08, +0.95, +1.42), (+0.30, +1.10, +1.55))),
-            (1.28, make_pose((-0.40, +1.72, +1.75), (+0.25, +0.35, +0.20), (+0.72, +0.18, +0.62), (+0.00, +0.52, +0.98))),
-            (1.50, make_pose((-0.40, +1.72, +1.75), (+0.78, -0.45, -0.60), (+1.02, -0.18, +0.26), (+0.75, +0.08, +0.15))),
-            (1.75, make_pose((+0.00, +1.10, +1.45), (+0.05, -0.22, -0.10), (+0.12, -0.18, -0.10), (+0.08, +0.00, -0.12))),
-            (2.05, make_pose((+0.15, +0.28, +0.72), (+0.00, -0.02, +0.02), (+0.00, +0.00, -0.02), (+0.00, +0.00, -0.05))),
-            (2.35, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
+            (0.25, make_pose((+0.85, +1.35, +1.55), (-0.40, +1.10, +1.45), (+0.80, +1.35, +1.55), (+0.40, +1.15, +1.48))),
+            (0.50, make_pose((-0.38, +1.55, +1.80), (-0.30, +0.55, +1.00), (+0.95, +1.15, +1.60), (+0.45, +1.15, +1.55))),
+            (0.72, make_pose((-0.38, +1.55, +1.80), (+0.45, -0.35, +0.10), (+1.44, +0.40, +0.88), (+0.05, +0.45, +0.88))),
+            (0.96, make_pose((-0.25, +1.35, +1.78), (+0.95, -0.94, -0.62), (+1.35, -0.45, +0.02), (+0.65, -0.15, +0.25))),
+            (1.18, make_pose((+0.30, +0.75, +1.18), (+0.65, -0.85, -0.55), (+0.95, -0.55, -0.12), (+0.55, -0.20, +0.15))),
+            (1.42, make_pose((+0.25, +0.12, +0.30), (+0.05, -0.18, -0.10), (+0.05, -0.18, -0.08), (+0.05, -0.10, +0.00))),
+            (1.75, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
         ]
         self.t_knots = np.array([t for t, _ in keyframes_l], dtype=np.float32)
         self.q_l = np.stack([q for _, q in keyframes_l], axis=0)
@@ -109,12 +117,12 @@ class AlgorithmicRecoveryController:
         self.t_end = float(self.t_knots[-1])
 
         # Anti-pitchover catch pose: front legs braced slightly forward (-0.20, -0.05) to stop nose-dive,
-        # rear legs held slightly crouched (+0.28, +0.28) so rear doesn't lift faster than front!
+        # rear legs held crouched (+0.55, +0.55) until BOTH front legs actually deploy (< +0.35 rad)!
         self.p_catch_brace = make_pose(
             (0.0, -0.20, -0.05),
             (0.0, -0.20, -0.05),
-            (0.0, +0.28, +0.28),
-            (0.0, +0.28, +0.28),
+            (0.0, +0.55, +0.55),
+            (0.0, +0.55, +0.55),
         )
 
         self.in_tip = False
@@ -123,7 +131,9 @@ class AlgorithmicRecoveryController:
         self.mirror = False
         self.pre_unfold_front = False
         self.catching_neutral = False
+        self.front_deployed_in_catch = False
         self.catch_t = 0.0
+        self.post_front_t = 0.0
         self.catch_fall_t = 0.0
         self.retry_count = 0
         self.tip_rock_flips = 0
@@ -137,7 +147,9 @@ class AlgorithmicRecoveryController:
         self.mirror = bool(g[1] < 0.0)
         self.pre_unfold_front = False
         self.catching_neutral = tilt_deg < 30.0
+        self.front_deployed_in_catch = self.catching_neutral
         self.catch_t = 0.25 if self.catching_neutral else 0.0
+        self.post_front_t = 0.25 if self.catching_neutral else 0.0
         self.catch_fall_t = 0.0
         self.retry_count = 0
         self.tip_rock_flips = 0
@@ -150,6 +162,7 @@ class AlgorithmicRecoveryController:
         projected_gravity: np.ndarray,
         base_ang_vel: np.ndarray,
         dt: float = 0.02,
+        current_sim_deltas: np.ndarray | None = None,
     ) -> Tuple[np.ndarray, bool]:
         del base_ang_vel
         g = np.asarray(projected_gravity, dtype=np.float32).reshape(3)
@@ -157,30 +170,40 @@ class AlgorithmicRecoveryController:
         tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(-g[2])))))
         dt_eff = float(dt) * self.speed_scale
 
-        # Phase 0 (UPSIDE_TIP): wait for IMU-confirmed roll onto one side before locking mirror!
+        # Phase 0 (UPSIDE_TIP): dynamic asymmetric sweep-tip all the way onto the side (tilt < 98 deg)
+        # before handing seamlessly into the side-lift kick (t_sched = 0.72 matches tip_q_l(1.00)!)
         if self.in_tip:
             self.tip_t += dt_eff
-            rolled_onto_side = (self.tip_t >= 0.35) and (tilt_deg < 150.0) and (abs(gy) > 0.25)
-            rolled_far = (self.tip_t >= 0.25) and (tilt_deg < 125.0)
+            rolled_onto_side = (self.tip_t >= 0.65) and (tilt_deg < 100.0) and (abs(gy) > 0.65)
+            rolled_far = (self.tip_t >= 0.30) and (tilt_deg < 85.0)
             if rolled_onto_side or rolled_far:
                 if abs(gy) > 0.15:
                     self.mirror = bool(gy < 0.0)
-                self.t_sched = 0.40
+                # tip_q_l(1.00) matches keyframes_l(0.72) seamlessly!
+                self.t_sched = 0.72
                 self.in_tip = False
                 self.pre_unfold_front = False
-            elif self.tip_t >= 1.10:
+            elif self.tip_t >= 1.30:
                 self.mirror = not self.mirror
                 self.tip_t = 0.0
                 self.tip_rock_flips += 1
 
         if self.in_tip:
-            q_tgt = self.p_tip_r if self.mirror else self.p_tip_l
+            tc_tip = max(0.0, min(float(self.tip_t_knots[-1]), self.tip_t))
+            ihi = int(np.searchsorted(self.tip_t_knots, tc_tip, side="right"))
+            ihi = max(1, min(len(self.tip_t_knots) - 1, ihi))
+            ilo = ihi - 1
+            a_tip = (tc_tip - float(self.tip_t_knots[ilo])) / max(1e-6, float(self.tip_t_knots[ihi] - self.tip_t_knots[ilo]))
+            qt_tip = self.tip_q_r if self.mirror else self.tip_q_l
+            q_tgt = (1.0 - a_tip) * qt_tip[ilo] + a_tip * qt_tip[ihi]
             return q_tgt.astype(np.float32), False
 
         # Early Upright Catch: trigger as soon as chassis crosses tilt < 28 deg during push-up
         if (not self.catching_neutral) and (self.t_sched >= 0.65) and (tilt_deg < 28.0):
             self.catching_neutral = True
+            self.front_deployed_in_catch = False
             self.catch_t = 0.0
+            self.post_front_t = 0.0
             self.catch_fall_t = 0.0
 
         if self.catching_neutral:
@@ -190,7 +213,9 @@ class AlgorithmicRecoveryController:
                 if self.catch_fall_t >= 0.35:
                     self.catching_neutral = False
                     self.pre_unfold_front = False
+                    self.front_deployed_in_catch = False
                     self.catch_t = 0.0
+                    self.post_front_t = 0.0
                     self.catch_fall_t = 0.0
                     self.mirror = bool(gy < 0.0)
                     self.in_tip = tilt_deg >= 135.0
@@ -203,13 +228,27 @@ class AlgorithmicRecoveryController:
                 self.catch_fall_t = 0.0
 
             self.catch_t += dt
-            # Blend from anti-pitchover brace (front slightly forward, rear crouched) -> 0.0 neutral over 0.24s
-            brace_w = max(0.0, 1.0 - self.catch_t / 0.24)
-            q_catch = (brace_w * self.p_catch_brace).astype(np.float32)
-            return q_catch, (self.catch_t >= 0.16)
+            # Front-Gated Rear Hold: keep rear legs crouched (+0.55 rad) UNTIL both front legs actually
+            # finish unfolding (FL & FR thigh < +0.35 rad), eliminating rear-first nose-dive pitchover!
+            if not self.front_deployed_in_catch:
+                if current_sim_deltas is not None:
+                    fl_th = float(current_sim_deltas[self._idx["fl_thigh_joint"]])
+                    fr_th = float(current_sim_deltas[self._idx["fr_thigh_joint"]])
+                    if (fl_th < 0.35 and fr_th < 0.35) or self.catch_t >= 0.45:
+                        self.front_deployed_in_catch = True
+                elif self.catch_t >= 0.24:
+                    self.front_deployed_in_catch = True
 
-        # Guard during early side-prep (t < 0.70): adopt true downhill side if tilted opposite
-        if self.t_sched < 0.70 and abs(gy) > 0.35 and (bool(gy < 0.0) != self.mirror):
+            if not self.front_deployed_in_catch:
+                return self.p_catch_brace.copy(), False
+
+            self.post_front_t += dt
+            brace_w = max(0.0, 1.0 - self.post_front_t / 0.24)
+            q_catch = (brace_w * self.p_catch_brace).astype(np.float32)
+            return q_catch, (self.post_front_t >= 0.18)
+
+        # Guard during early side-prep (t < 0.35): adopt true downhill side if tilted opposite
+        if self.t_sched < 0.35 and abs(gy) > 0.35 and (bool(gy < 0.0) != self.mirror):
             self.mirror = bool(gy < 0.0)
 
         t_c = max(0.0, min(self.t_end, self.t_sched))
@@ -222,17 +261,18 @@ class AlgorithmicRecoveryController:
         q_table = self.q_r if self.mirror else self.q_l
         q_tgt = ((1.0 - alpha) * q_table[idx_lo] + alpha * q_table[idx_hi]).copy()
 
-        # Pre-Unfold Downhill Front Leg: wait until chassis has clearly passed the roll tipping point
-        # (tilt < 36 deg and t_sched >= 1.10) so FL/FR unfolds into open space rather than jamming
-        # into the floor on the downhill side, giving a ~0.12s head start before upright catch!
-        if (not self.pre_unfold_front) and (self.t_sched >= 1.10) and (tilt_deg < 36.0):
+        # Early Pre-Unfold of Downhill Front Leg (tilt < 38 deg & t_sched >= 0.70s):
+        # Allowing t_sched >= 0.70 catches fast real-robot lifts (which reach <38 deg before 1.10s!),
+        # while requiring tilt < 38 deg ensures FL/FR unfolds into open air rather than pushing the
+        # chassis back onto its side!
+        if (not self.pre_unfold_front) and (self.t_sched >= 0.70) and (tilt_deg < 38.0):
             self.pre_unfold_front = True
         if self.pre_unfold_front:
             tucked_front = "fr" if self.mirror else "fl"
             sh_i, th_i, uk_i = self._leg_indices[tucked_front]
             q_tgt[sh_i] = 0.0
-            q_tgt[th_i] = -0.18
-            q_tgt[uk_i] = -0.04
+            q_tgt[th_i] = +0.10
+            q_tgt[uk_i] = +0.15
 
         self.t_sched += dt_eff
 
@@ -244,16 +284,18 @@ class AlgorithmicRecoveryController:
             self.t_sched = 0.0
             self.pre_unfold_front = False
             self.catching_neutral = False
+            self.front_deployed_in_catch = False
             self.catch_t = 0.0
+            self.post_front_t = 0.0
             self.catch_fall_t = 0.0
             self.retry_count += 1
 
-        ready_for_handoff = self.catching_neutral or (self.t_sched >= 2.05)
+        ready_for_handoff = self.catching_neutral or (self.t_sched >= 1.60)
         return q_tgt.astype(np.float32), ready_for_handoff
 
 
 class RLRecoveryController:
-    """Exported RecB strict 4-bar linkage RL fall-recovery controller (pure NumPy)."""
+    """Exported tensile-safe RecB strict 4-bar linkage RL fall-recovery controller (pure NumPy)."""
 
     def __init__(
         self,
@@ -285,27 +327,41 @@ class RLRecoveryController:
         self._history = TermMajorHistoryBuffer(term_specs, history_length)
         self._last_action = np.zeros(12, dtype=np.float32)
 
-        # Same-side 2-leg breakout poses (anti-stall failsafe if real flat-back ever stalls > 1.5s)
+        # Tensile-safe 2-stage dynamic upside-down breakout poses (wind-up -> inward sweep + opposite push):
+        # Every leg obeys th <= +1.55, uk <= +1.80, d <= 136 mm (mu <= 129 deg, >= 17 deg dynamic lag margin!)
         idx = {n: i for i, n in enumerate(self.active_joint_names)}
 
-        def _make_same_side_kick(side: str) -> np.ndarray:
+        def _make_pose(fl, fr, bl, br) -> np.ndarray:
             v = np.zeros(12, dtype=np.float32)
-            # Push strongly with BOTH legs on `side` outward & folded up, tuck opposite legs inward
-            for leg in ("fl", "fr", "bl", "br"):
+            for leg, (sh_out, th, uk) in [("fl", fl), ("fr", fr), ("bl", bl), ("br", br)]:
                 sgn = +1.0 if leg in ("fl", "fr") else -1.0
-                on_push_side = (side == "left" and leg in ("fl", "bl")) or (side == "right" and leg in ("fr", "br"))
-                if on_push_side:
-                    sh_out, th, uk = +1.40, +1.70, +1.74
-                else:
-                    sh_out = -0.35 if leg in ("fl", "fr") else -0.25
-                    th, uk = +1.35, +1.65
-                v[idx[f"{leg}_shoulder_joint"]] = sgn * sh_out
-                v[idx[f"{leg}_thigh_joint"]] = th
-                v[idx[f"{leg}_upperknee_joint"]] = uk
+                v[idx[f"{leg}_shoulder_joint"]] = sgn * float(sh_out)
+                v[idx[f"{leg}_thigh_joint"]] = float(th)
+                v[idx[f"{leg}_upperknee_joint"]] = float(uk)
             return v
 
-        self._kick_left = _make_same_side_kick("left")
-        self._kick_right = _make_same_side_kick("right")
+        def _mirror_lr(v: np.ndarray) -> np.ndarray:
+            m = v.copy()
+            for a in ("shoulder", "thigh", "upperknee"):
+                for f1, f2 in [("fl", "fr"), ("bl", "br")]:
+                    i1, i2 = idx[f"{f1}_{a}_joint"], idx[f"{f2}_{a}_joint"]
+                    m[i1], m[i2] = v[i2], v[i1]
+            return m
+
+        self._kick_wind_left = _make_pose(
+            (+1.38, +1.39, +1.48),
+            (-0.40, +1.39, +1.48),
+            (+1.38, +1.38, +1.47),
+            (+0.43, +1.26, +1.41),
+        )
+        self._kick_wind_right = _mirror_lr(self._kick_wind_left)
+        self._kick_left = _make_pose(
+            (+0.50, +1.55, +1.80),
+            (-0.40, +0.95, +1.43),
+            (+0.65, +1.50, +1.80),
+            (+1.45, +1.50, +1.79),
+        )
+        self._kick_right = _mirror_lr(self._kick_left)
         self._upside_stall_t = 0.0
         self._breakout_t = 0.0
         self._in_breakout = False
@@ -330,16 +386,19 @@ class RLRecoveryController:
         projected_gravity: np.ndarray,
         base_ang_vel: np.ndarray,
         dt: float = 0.02,
+        current_sim_deltas: np.ndarray | None = None,
     ) -> Tuple[np.ndarray, bool]:
+        del current_sim_deltas
         g = np.asarray(projected_gravity, dtype=np.float32).reshape(3)
-        w = np.asarray(base_ang_vel, dtype=np.float32).reshape(3)
         tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(-g[2])))))
 
-        # Failsafe: if robot stalls flat upside-down (tilt > 148d & |wx| < 0.35 rad/s) for >= 1.5s,
-        # inject a brief same-side 2-leg roll kick (zero diagonal cancellation!) to break symmetry.
+        # Pure tilt-hysteresis upside-down breakout failsafe:
+        #   - Accumulates continuously whenever tilt > 145 deg (ignores small |wx| rocking jitter!)
+        #   - Resets ONLY once chassis genuinely rolls off its back (tilt < 130 deg)
+        #   - After 1.50s stalled upside-down, injects a tensile-safe same-side 2-leg kick until tilt < 132 deg or 0.80s
         if self._in_breakout:
             self._breakout_t += dt
-            if tilt_deg < 142.0 or abs(float(w[0])) > 1.2 or self._breakout_t >= 0.70:
+            if tilt_deg < 132.0 or self._breakout_t >= 0.85:
                 self._in_breakout = False
                 self._breakout_t = 0.0
                 self._upside_stall_t = 0.0
@@ -347,19 +406,22 @@ class RLRecoveryController:
                 self._history.reset()
                 self._last_action.fill(0.0)
             else:
-                q_kick = self._kick_left if self._breakout_side == "left" else self._kick_right
+                if self._breakout_t < 0.30:
+                    q_kick = self._kick_wind_left if self._breakout_side == "left" else self._kick_wind_right
+                else:
+                    q_kick = self._kick_left if self._breakout_side == "left" else self._kick_right
                 return q_kick.copy(), False
         else:
-            if tilt_deg > 148.0 and abs(float(w[0])) < 0.35:
+            if tilt_deg > 145.0:
                 self._upside_stall_t += dt
                 if self._upside_stall_t >= 1.50:
                     self._in_breakout = True
                     self._breakout_t = 0.0
                     self._upside_stall_t = 0.0
                     self.breakout_count += 1
-                    q_kick = self._kick_left if self._breakout_side == "left" else self._kick_right
+                    q_kick = self._kick_wind_left if self._breakout_side == "left" else self._kick_wind_right
                     return q_kick.copy(), False
-            else:
+            elif tilt_deg < 130.0:
                 self._upside_stall_t = 0.0
 
         obs_vec = self._history.append_and_flatten(
@@ -391,8 +453,8 @@ class SupervisorStepResult:
 class RecoverySupervisor:
     """4-state supervisor managing Fall Detection -> Recovery -> Blend Neutral -> Stand Pause -> Walk.
 
-    Enforces strict per-step joint-limit anti-windup clamping and 4-bar linkage angle spread guard
-    (|upperknee - thigh| <= max_link_diff_rad) on every recovery tick.
+    Enforces strict per-step anti-windup clamping, |uk - th| guard, AND exact 4-bar pin distance
+    projection (|P1(uk) - Kc(th)| <= max_pin_dist_m) on every recovery tick.
     """
 
     STATE_WALK = "WALK"
@@ -413,6 +475,7 @@ class RecoverySupervisor:
         stand_pause_s: float = 0.50,
         max_recover_s: float = 8.0,
         max_link_diff_rad: float = DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+        max_pin_dist_m: float = DEFAULT_RECOVERY_MAX_PIN_DIST_M,
     ) -> None:
         self.controller = controller
         self.recover_only = bool(recover_only)
@@ -425,8 +488,8 @@ class RecoverySupervisor:
         self.stand_pause_s = float(stand_pause_s)
         self.max_recover_s = float(max_recover_s)
         self.max_link_diff_rad = float(max_link_diff_rad)
+        self.max_pin_dist_m = float(max_pin_dist_m)
 
-        # Anti-windup physical joint limits + thigh/upperknee pairs matching controller joint order
         self._rec_lows, self._rec_highs = build_joint_limit_arrays(
             controller.active_joint_names,
             RECOVERY_SAFE_LIMITS_RAD,
@@ -443,7 +506,12 @@ class RecoverySupervisor:
 
     def _clamp_recovery_q(self, q: np.ndarray) -> np.ndarray:
         return clamp_sim_deltas_with_link_guard(
-            q, self._rec_lows, self._rec_highs, self._thigh_knee_pairs, self.max_link_diff_rad
+            q,
+            self._rec_lows,
+            self._rec_highs,
+            self._thigh_knee_pairs,
+            self.max_link_diff_rad,
+            self.max_pin_dist_m,
         )
 
     def initialize(self, projected_gravity: np.ndarray, initial_sim_deltas: np.ndarray | None = None) -> bool:
@@ -495,9 +563,8 @@ class RecoverySupervisor:
                 self._fall_t = 0.0
 
         if self.state == self.STATE_RECOVER:
-            raw_q, ready_handoff = self.controller.step(g, w, dt)
-            # CRITICAL ANTI-WINDUP: clamp raw target AND filtered state to physical joint limits
-            # + 4-bar linkage diff guard on EVERY step so RecB can NEVER wind up past +1.80 rad!
+            raw_q, ready_handoff = self.controller.step(g, w, dt, current_sim_deltas=self._filtered_q)
+            # CRITICAL ANTI-WINDUP + TENSILE SINGULARITY GUARD:
             raw_q_clamped = self._clamp_recovery_q(raw_q)
             ema = self.controller.ema_alpha
             max_d = self.controller.current_max_delta()
@@ -589,7 +656,6 @@ class RecoverySupervisor:
                 timed_out=False,
             )
 
-        # STATE_WALK: caller owns walking policy step
         return SupervisorStepResult(
             state=self.state,
             sim_deltas_rad=None,

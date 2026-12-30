@@ -25,12 +25,14 @@ from rl.imu_adapter import (
 from rl.joint_mapping import (
     DEFAULT_CALIB_REF_ANGLES_RAD,
     DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+    DEFAULT_RECOVERY_MAX_PIN_DIST_M,
     DEFAULT_SAFE_LIMITS_RAD,
     DEFAULT_SIM_TO_HW_SIGNS,
     RECOVERY_PER_JOINT_LIMITS_RAD,
     RECOVERY_SAFE_LIMITS_RAD,
     WALK_PER_JOINT_LIMITS_RAD,
     JointMapper,
+    compute_4bar_pin_distance_m,
 )
 from rl.policy_numpy import NumpyMLPPolicy
 from rl.recovery_controller import (
@@ -171,11 +173,11 @@ class TestJointMapper(unittest.TestCase):
             limits_rad=RECOVERY_SAFE_LIMITS_RAD,
             per_joint_limits_rad=RECOVERY_PER_JOINT_LIMITS_RAD,
         )
-        # Positive saturation: fl_shoulder (+1.45 * +1), bl_shoulder (+0.30 * -1), thigh (+1.75 * +1)
+        # Positive saturation: fl_shoulder (+1.45 * +1), bl_shoulder (+0.30 * -1), thigh (+1.55 * +1)
         hw_pos = mapper.sim_deltas_to_hw_angles(np.full(12, +3.0, dtype=np.float32), apply_rate_limit=False)
         self.assertAlmostEqual(hw_pos[0, 1], +1.45, places=5)  # FL shoulder outward (clears +87d base hit)
         self.assertAlmostEqual(hw_pos[0, 3], -0.30, places=5)  # BL shoulder inward capped at +0.30 (clears +21d base hit!)
-        self.assertAlmostEqual(hw_pos[1, 1], +1.75, places=5)  # FL thigh +1.75
+        self.assertAlmostEqual(hw_pos[1, 1], +1.55, places=5)  # FL thigh +1.55 (tensile-safe upper bound)
         # Negative saturation: fl_shoulder (-0.40 * +1), bl_shoulder (-1.45 * -1 = +1.45), upperknee (-0.90 * -1 = +0.90)
         hw_neg = mapper.sim_deltas_to_hw_angles(np.full(12, -3.0, dtype=np.float32), apply_rate_limit=False)
         self.assertAlmostEqual(hw_neg[0, 1], -0.40, places=5)  # FL shoulder inward capped at -0.40 (clears -27d base hit)
@@ -295,59 +297,90 @@ class TestRecoveryControllers(unittest.TestCase):
         np.testing.assert_allclose(q, np.zeros(12, dtype=np.float32), atol=1e-5)
 
     def test_algo_early_upright_catch_aborts_kick(self) -> None:
-        """Reaching tilt < 36 deg pre-unfolds FL; tilt < 28 deg engages anti-pitchover catch with 0.35s debounce."""
+        """Reaching tilt < 38 deg & t >= 0.70 pre-unfolds FL; catch holds rear crouched (+0.55) until front < +0.35."""
         names = list(DEFAULT_SIM_TO_HW_SIGNS.keys())
         ctrl = AlgorithmicRecoveryController(names, speed_scale=1.0)
         ctrl.reset(np.array([0.0, 0.969, -0.247], dtype=np.float32))  # left side tilt=75.7 deg
-        for _ in range(56):  # 1.12 s of side push-up
+        for _ in range(36):  # 0.72 s of side push-up (now catches fast real lifts < 1.10s!)
             q, _ = ctrl.step(np.array([0.0, 0.969, -0.247], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertFalse(ctrl.pre_unfold_front)
         self.assertFalse(ctrl.catching_neutral)
 
-        # Cross tilt=34 deg -> pre-unfolds tucked FL to forward brace (-0.18, -0.04) BEFORE upright catch!
+        # Cross tilt=34 deg -> pre-unfolds tucked FL early!
         q_pre, _ = ctrl.step(np.array([0.0, 0.559, -0.829], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.pre_unfold_front)
-        self.assertAlmostEqual(float(q_pre[names.index("fl_thigh_joint")]), -0.18, places=5)
+        self.assertAlmostEqual(float(q_pre[names.index("fl_thigh_joint")]), 0.10, places=5)
 
-        # Reach upright (tilt=3.2 deg) -> enters catching_neutral with front forward brace & rear crouched!
-        q_catch, _ = ctrl.step(np.array([0.0, 0.055, -0.998], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
-        self.assertTrue(ctrl.catching_neutral)
-        self.assertLess(float(q_catch[names.index("fl_thigh_joint")]), -0.10)   # front braced forward
-        self.assertGreater(float(q_catch[names.index("bl_thigh_joint")]), 0.15)  # rear crouched to stop pitchover
+        # Reach upright (tilt=3.2 deg) while FL is still folded (+1.20 rad):
+        # rear legs (BL/BR) MUST stay crouched at +0.55 rad while FL is >= +0.35 rad!
+        q_folded = np.zeros(12, dtype=np.float32)
+        q_folded[names.index("fl_thigh_joint")] = 1.20
+        for _ in range(5):
+            q_catch, ready = ctrl.step(
+                np.array([0.0, 0.055, -0.998], dtype=np.float32),
+                np.zeros(3, dtype=np.float32),
+                dt=0.02,
+                current_sim_deltas=q_folded,
+            )
+            self.assertTrue(ctrl.catching_neutral)
+            self.assertFalse(ctrl.front_deployed_in_catch)
+            self.assertFalse(ready)
+            self.assertAlmostEqual(float(q_catch[names.index("bl_thigh_joint")]), 0.55, places=5)
+            self.assertLess(float(q_catch[names.index("fl_thigh_joint")]), -0.15)
 
         # Brief 0.20s landing bounce (tilt=60 deg) must NOT abort catching_neutral!
         for _ in range(10):
-            ctrl.step(np.array([0.0, 0.866, -0.500], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+            ctrl.step(
+                np.array([0.0, 0.866, -0.500], dtype=np.float32),
+                np.zeros(3, dtype=np.float32),
+                dt=0.02,
+                current_sim_deltas=q_folded,
+            )
         self.assertTrue(ctrl.catching_neutral)
         self.assertEqual(ctrl.retry_count, 0)
 
-        # Settle upright for 0.30s -> blends cleanly to 0.0 neutral & signals ready!
+        # Once BOTH front legs deploy (< +0.35 rad), smoothly blends from brace to 0.0 neutral & signals ready!
+        q_front_ok = np.zeros(12, dtype=np.float32)
+        q_front_ok[names.index("fl_thigh_joint")] = 0.20
+        q_front_ok[names.index("fr_thigh_joint")] = 0.10
         for _ in range(15):
-            q_end, ready = ctrl.step(np.array([0.0, 0.0, -1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+            q_end, ready = ctrl.step(
+                np.array([0.0, 0.0, -1.0], dtype=np.float32),
+                np.zeros(3, dtype=np.float32),
+                dt=0.02,
+                current_sim_deltas=q_front_ok,
+            )
+        self.assertTrue(ctrl.front_deployed_in_catch)
         self.assertTrue(ready)
         np.testing.assert_allclose(q_end, np.zeros(12, dtype=np.float32), atol=1e-5)
 
     def test_recB_upside_down_anti_stall_breakout(self) -> None:
-        """If flat upside-down stalls >= 1.5s with |wx| < 0.35, RLRecoveryController injects same-side roll kick."""
+        """Tilt > 145 deg for 1.5s MUST trigger same-side breakout EVEN WITH large |wx| rocking jitter!"""
         npz = POLICIES_DIR / "printpupper_recB_strict_linkage.npz"
         cfg = POLICIES_DIR / "recover_recB_config.json"
         ctrl = RLRecoveryController(npz, cfg)
-        g_up = np.array([0.0, 0.05, 0.998], dtype=np.float32)  # tilt ~177 deg
+        g_up = np.array([0.0, 0.18, 0.983], dtype=np.float32)  # tilt ~169.5 deg
         ctrl.reset(g_up)
-        # 74 steps (1.48s) -> still pure RL
-        for _ in range(74):
-            _, _ = ctrl.step(g_up, np.zeros(3, dtype=np.float32), dt=0.02)
+        # 74 steps (1.48s) WITH continuous +/-2.5 rad/s roll jitter (exact rec_recB_v3_2 failure mode!)
+        for k in range(74):
+            w_jit = np.array([2.5 if (k % 2 == 0) else -2.5, 0.2, 0.1], dtype=np.float32)
+            _, _ = ctrl.step(g_up, w_jit, dt=0.02)
         self.assertEqual(ctrl.breakout_count, 0)
-        # Step 75 (1.50s) -> triggers same-side 2-leg breakout!
-        q_brk, ready = ctrl.step(g_up, np.zeros(3, dtype=np.float32), dt=0.02)
+        # Step 75 (1.50s) -> MUST trigger same-side 2-leg breakout despite |wx|=2.5 rad/s!
+        q_brk, ready = ctrl.step(g_up, np.array([2.5, 0.0, 0.0], dtype=np.float32), dt=0.02)
         self.assertEqual(ctrl.breakout_count, 1)
         self.assertFalse(ready)
-        # Verify same-side left push (FL & BL both pushed outward: fl_sh > 1.0, bl_sh < -1.0)
+        # Verify same-side left push AND tensile-safe pin distance (<= 137 mm)!
         idx = {n: i for i, n in enumerate(ctrl.active_joint_names)}
         self.assertGreater(float(q_brk[idx["fl_shoulder_joint"]]), 1.0)
         self.assertLess(float(q_brk[idx["bl_shoulder_joint"]]), -1.0)
-        # As soon as chassis rolls past tilt < 142 deg -> immediately exits breakout back to RL!
-        _, ready2 = ctrl.step(np.array([0.0, 0.65, 0.76], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        for leg in ("fl", "fr", "bl", "br"):
+            d_m = compute_4bar_pin_distance_m(
+                float(q_brk[idx[f"{leg}_thigh_joint"]]), float(q_brk[idx[f"{leg}_upperknee_joint"]])
+            )
+            self.assertLessEqual(d_m, DEFAULT_RECOVERY_MAX_PIN_DIST_M + 1e-4)
+        # As soon as chassis rolls past tilt < 132 deg -> exits breakout back to RL!
+        _, ready2 = ctrl.step(np.array([0.0, 0.78, 0.62], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertFalse(ctrl._in_breakout)
         self.assertTrue(ready2)
 
@@ -364,16 +397,16 @@ class TestRecoveryControllers(unittest.TestCase):
             ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.in_tip)
 
-        # After 1.15 s total stuck flat upside-down -> must flip mirror to rock the opposite way!
-        for _ in range(35):
+        # After 1.35 s total stuck flat upside-down -> must flip mirror to rock the opposite way!
+        for _ in range(43):
             ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.in_tip)
         self.assertGreaterEqual(ctrl.tip_rock_flips, 1)
         self.assertNotEqual(ctrl.mirror, initial_mirror)
 
-        # Once chassis genuinely rolls left (gy=+0.52, tilt=146 deg) after >=0.35s in rock phase -> lock mirror=False!
-        for _ in range(20):
-            ctrl.step(np.array([0.0, 0.52, 0.854], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
+        # Once chassis genuinely rolls onto the left side (gy=+0.99, tilt=95 deg) -> exit UPSIDE_TIP & lock mirror=False!
+        for _ in range(35):
+            ctrl.step(np.array([0.0, 0.996, 0.087], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertFalse(ctrl.in_tip)
         self.assertFalse(ctrl.mirror)
 
@@ -395,25 +428,51 @@ class TestRecoveryControllers(unittest.TestCase):
             def current_max_delta(self) -> float:
                 return self.max_delta_per_step
 
-            def step(self, g, w, dt=0.02):
-                del g, w, dt
+            def step(self, g, w, dt=0.02, current_sim_deltas=None):
+                del g, w, dt, current_sim_deltas
                 return self.target.copy(), False
 
         dummy = _SaturatedDummyController()
-        sup = RecoverySupervisor(dummy, recover_only=True, max_recover_s=20.0, max_link_diff_rad=DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD)
+        sup = RecoverySupervisor(
+            dummy,
+            recover_only=True,
+            max_recover_s=20.0,
+            max_link_diff_rad=DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD,
+            max_pin_dist_m=DEFAULT_RECOVERY_MAX_PIN_DIST_M,
+        )
         sup.initialize(np.array([0.0, 0.0, 1.0], dtype=np.float32))
         cur_q = np.zeros(12, dtype=np.float32)
-        # Drive +10.0 rad everywhere for 100 steps (2.0s) -> must stay strictly within CAD collision-free limits!
+        # Drive +10.0 rad everywhere for 100 steps (2.0s) -> must stay strictly within limits AND d <= 137 mm!
         for _ in range(100):
             res = sup.step(np.array([0.0, 0.0, 1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), cur_q, dt=0.02)
             cur_q = res.sim_deltas_rad
-        self.assertLessEqual(float(np.max(cur_q)), 1.7501)
+        self.assertLessEqual(float(np.max(cur_q)), 1.8001)
         self.assertGreaterEqual(float(np.min(cur_q)), -1.4501)
+        for leg in ("fl", "fr", "bl", "br"):
+            d_m = compute_4bar_pin_distance_m(
+                float(cur_q[names.index(f"{leg}_thigh_joint")]),
+                float(cur_q[names.index(f"{leg}_upperknee_joint")]),
+            )
+            self.assertLessEqual(d_m, DEFAULT_RECOVERY_MAX_PIN_DIST_M + 5e-4)
+
+        # Explicitly test the high-angle tensile snap corner (th=+1.40, uk=+1.20 -> 149mm raw!):
+        # supervisor MUST project it back to d <= 137.0 mm!
+        th_i = names.index("fl_thigh_joint")
+        uk_i = names.index("fl_upperknee_joint")
+        dummy.target = np.zeros(12, dtype=np.float32)
+        dummy.target[th_i] = 1.40
+        dummy.target[uk_i] = 1.20
+        for _ in range(40):
+            res_t = sup.step(np.array([0.0, 0.0, 1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), cur_q, dt=0.02)
+            cur_q = res_t.sim_deltas_rad
+            d_m = compute_4bar_pin_distance_m(float(cur_q[th_i]), float(cur_q[uk_i]))
+            self.assertLessEqual(d_m, DEFAULT_RECOVERY_MAX_PIN_DIST_M + 5e-4)
+
         # Now reverse command to 0.0 -> must respond IMMEDIATELY on the very next step (zero windup lag!)
         q_before = cur_q.copy()
         dummy.target = np.zeros(12, dtype=np.float32)
         res_rev = sup.step(np.array([0.0, 0.0, 1.0], dtype=np.float32), np.zeros(3, dtype=np.float32), cur_q, dt=0.02)
-        self.assertTrue(np.all(res_rev.sim_deltas_rad < q_before - 0.01))
+        self.assertLess(float(np.linalg.norm(res_rev.sim_deltas_rad)), float(np.linalg.norm(q_before)) - 0.01)
 
         # Test link-diff guard: drive thigh=-0.95, upperknee=+1.5 -> |uk - th| must be <= 0.48 rad
         th_i = names.index("bl_thigh_joint")

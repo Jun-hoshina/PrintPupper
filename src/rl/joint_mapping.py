@@ -71,15 +71,15 @@ WALK_PER_JOINT_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
     "br_shoulder_joint": (-0.45, 0.30),
 }
 
-# Collision-free limits used ONLY during fall recovery (matches CAD 3D scan + real hardware verification):
+# Collision-free AND tensile-singularity-safe limits used ONLY during fall recovery:
 #   - fl/fr_shoulder: [-0.40, +1.45] rad (-22.9..+83.1 deg; clears -27d inward & +87d outward base hits)
-#   - bl/br_shoulder: [-1.45, +0.30] rad (-83.1..+17.2 deg; clears +21d BL/BR inward base hit!)
-#   - thigh:          [-0.95, +1.75] rad (-54.4..+100.3 deg; clears -58d lowerknee<->thigh)
-#   - upperknee:      [-0.90, +1.75] rad (-51.6..+100.3 deg; clears -60d upperknee<->thigh-servo hard stop!)
+#   - bl/br_shoulder: [-1.45, +0.30] rad (-83.1..+17.2 deg; clears +21d BL/BR inward base hit)
+#   - thigh:          [-0.95, +1.55] rad (-54.4..+88.8 deg; strong +91mm reach while uk leads thigh!)
+#   - upperknee:      [-0.90, +1.80] rad (-51.6..+103.1 deg; clears -60d thigh-servo stop & gives >=20 deg lag margin!)
 RECOVERY_SAFE_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
     "shoulder": (-1.45, 1.45),
-    "thigh": (-0.95, 1.75),
-    "upperknee": (-0.90, 1.75),
+    "thigh": (-0.95, 1.55),
+    "upperknee": (-0.90, 1.80),
 }
 
 RECOVERY_PER_JOINT_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
@@ -89,9 +89,85 @@ RECOVERY_PER_JOINT_LIMITS_RAD: Dict[str, Tuple[float, float]] = {
     "br_shoulder_joint": (-1.45, 0.30),
 }
 
-# Maximum allowed |upperknee - thigh| spread [rad] during recovery to clear BOTH lowerknee<->thigh (+58 deg)
-# and calf rubber-cover screw <-> lowerknee (-41 deg) with ample margin (~0.48 rad = 27.5 deg).
+# Maximum allowed |upperknee - thigh| spread [rad] during recovery (~0.48 rad = 27.5 deg).
 DEFAULT_RECOVERY_MAX_LINK_DIFF_RAD: float = 0.48
+
+# Exact PrintPupper v0.2 non-parallel 4-bar planar geometry (m, shoulder frame XZ):
+#   thigh shaft -> upperknee shaft offset: (-0.005, -0.025) m (25.5 mm offset!)
+#   thigh -> calf pin vector (at th=0):    (-0.07797, -0.07760) m (L_th = 110.0 mm)
+#   upperknee -> lowerknee pin (at uk=0):  (+0.03528, -0.03543) m (L_uk = 50.0 mm)
+#   closed-loop link lengths: r_calf = 60.0 mm, r_lowerknee = 90.0 mm -> max geometric reach = 150.0 mm.
+# Enforcing pin distance |P1(uk) - Kc(th)| <= 137.0 mm guarantees mu <= 131 deg (tensile force <= 1.33x)
+# and >= 16 deg dynamic servo-lag margin before the 150 mm snap singularity, protecting 3D-printed lowerknee!
+FOURBAR_OFFSET_XZ_M: Tuple[float, float] = (-0.005, -0.025)
+FOURBAR_THIGH_VEC_XZ_M: Tuple[float, float] = (-0.077966, -0.077597)
+FOURBAR_UKNEE_VEC_XZ_M: Tuple[float, float] = (0.035283, -0.035428)
+DEFAULT_RECOVERY_MAX_PIN_DIST_M: float = 0.137
+DEFAULT_RECOVERY_MIN_PIN_DIST_M: float = 0.058
+
+
+def compute_4bar_pin_distance_m(th: float, uk: float) -> float:
+    """Exact 2D XZ distance |P1(uk) - Kc(th)| [m] between calf pivot and lowerknee pivot."""
+    ct, st = float(np.cos(th)), float(np.sin(th))
+    cu, su = float(np.cos(uk)), float(np.sin(uk))
+    tx, tz = FOURBAR_THIGH_VEC_XZ_M
+    ux, uz = FOURBAR_UKNEE_VEC_XZ_M
+    ox, oz = FOURBAR_OFFSET_XZ_M
+    # Ry(angle) on (x, z): x' = x*c + z*s, z' = -x*s + z*c
+    ax = tx * ct + tz * st
+    az = -tx * st + tz * ct
+    bx = ox + ux * cu + uz * su
+    bz = oz - ux * su + uz * cu
+    return float(np.hypot(bx - ax, bz - az))
+
+
+def project_4bar_pin_distance(
+    th: float,
+    uk: float,
+    th_lo: float,
+    th_hi: float,
+    uk_lo: float,
+    uk_hi: float,
+    max_pin_dist_m: float = DEFAULT_RECOVERY_MAX_PIN_DIST_M,
+    min_pin_dist_m: float = DEFAULT_RECOVERY_MIN_PIN_DIST_M,
+) -> Tuple[float, float]:
+    """Project (th, uk) into the tensile-safe 4-bar pin-distance envelope [min_pin_dist_m, max_pin_dist_m].
+
+    Uses fast damped gradient projection along exact analytic partials (dd/dth, dd/duk),
+    strictly respecting [th_lo, th_hi] and [uk_lo, uk_hi]. Converges in <= 6 tiny iterations (< 10 us).
+    """
+    th = max(th_lo, min(th_hi, float(th)))
+    uk = max(uk_lo, min(uk_hi, float(uk)))
+    tx, tz = FOURBAR_THIGH_VEC_XZ_M
+    ux, uz = FOURBAR_UKNEE_VEC_XZ_M
+    ox, oz = FOURBAR_OFFSET_XZ_M
+
+    for _ in range(8):
+        ct, st = float(np.cos(th)), float(np.sin(th))
+        cu, su = float(np.cos(uk)), float(np.sin(uk))
+        ax = tx * ct + tz * st
+        az = -tx * st + tz * ct
+        bx = ox + ux * cu + uz * su
+        bz = oz - ux * su + uz * cu
+        dx, dz = bx - ax, bz - az
+        d = float(np.hypot(dx, dz))
+        if min_pin_dist_m <= d <= max_pin_dist_m or d < 1e-6:
+            break
+        # Analytic derivatives of A(th) and B(uk):
+        # dA/dth = (az, -ax), dB/duk = (bz - oz, -(bx - ox))
+        dax_dth, daz_dth = az, -ax
+        dbx_duk, dbz_duk = (bz - oz), -(bx - ox)
+        dd_dth = -(dx * dax_dth + dz * daz_dth) / d
+        dd_duk = +(dx * dbx_duk + dz * dbz_duk) / d
+        err = (d - max_pin_dist_m) if d > max_pin_dist_m else (d - min_pin_dist_m)
+        g_norm_sq = dd_dth * dd_dth + dd_duk * dd_duk
+        if g_norm_sq < 1e-10:
+            break
+        # Prefer moving uk first (lighter knee crank) + th together along minimum-norm projection
+        step = 1.05 * err / g_norm_sq
+        th = max(th_lo, min(th_hi, th - step * dd_dth))
+        uk = max(uk_lo, min(uk_hi, uk - step * dd_duk))
+    return th, uk
 
 
 def build_joint_limit_arrays(
@@ -131,8 +207,9 @@ def clamp_sim_deltas_with_link_guard(
     highs: np.ndarray,
     thigh_knee_pairs: List[Tuple[int, int]],
     max_link_diff_rad: float = 0.0,
+    max_pin_dist_m: float = 0.0,
 ) -> np.ndarray:
-    """Clip joint deltas to [lows, highs] and symmetrically cap |upperknee - thigh| <= max_link_diff_rad."""
+    """Clip joint deltas to [lows, highs], cap |uk - th|, and enforce exact 4-bar pin distance <= max_pin_dist_m."""
     q = np.clip(np.asarray(sim_deltas_rad, dtype=np.float32), lows, highs).copy()
     if max_link_diff_rad > 0.0:
         for th_i, uk_i in thigh_knee_pairs:
@@ -147,6 +224,19 @@ def clamp_sim_deltas_with_link_guard(
                     q[th_i] = mid + half
                     q[uk_i] = mid - half
         q = np.clip(q, lows, highs)
+    if max_pin_dist_m > 0.0:
+        for th_i, uk_i in thigh_knee_pairs:
+            th_new, uk_new = project_4bar_pin_distance(
+                float(q[th_i]),
+                float(q[uk_i]),
+                float(lows[th_i]),
+                float(highs[th_i]),
+                float(lows[uk_i]),
+                float(highs[uk_i]),
+                max_pin_dist_m=max_pin_dist_m,
+            )
+            q[th_i] = th_new
+            q[uk_i] = uk_new
     return q
 
 SIGNS_OVERRIDE_PATH = Path(__file__).resolve().parent / "joint_signs.json"
@@ -182,6 +272,7 @@ class JointMapper:
     max_step_rad: float = 0.15      # Per-step (20ms @ 50Hz) rate limit (~7.5 rad/s < 9.0 rad/s servo max)
     per_joint_limits_rad: Dict[str, Tuple[float, float]] | None = None
     max_link_diff_rad: float = 0.0  # Optional |upperknee - thigh| guard [rad] (0 = disabled)
+    max_pin_dist_m: float = 0.0     # Optional 4-bar pin distance guard |P1(uk)-Kc(th)| [m] (0 = disabled)
 
     def __post_init__(self) -> None:
         if len(self.joint_names) != 12:
@@ -208,16 +299,18 @@ class JointMapper:
             self._highs,
             self._thigh_knee_pairs,
             self.max_link_diff_rad,
+            self.max_pin_dist_m,
         )
 
     def sim_deltas_to_hw_angles(self, sim_deltas_rad: np.ndarray, apply_rate_limit: bool = True) -> np.ndarray:
-        """Clip, enforce optional 4-bar link diff guard, rate-limit, apply sign mapping, and add calibrated neutral."""
+        """Clip, enforce optional 4-bar guards, rate-limit, apply sign mapping, and add calibrated neutral."""
         deltas = clamp_sim_deltas_with_link_guard(
             np.asarray(sim_deltas_rad, dtype=np.float32),
             self._lows,
             self._highs,
             self._thigh_knee_pairs,
             self.max_link_diff_rad,
+            self.max_pin_dist_m,
         )
         if apply_rate_limit and self.max_step_rad > 0.0:
             step = np.clip(deltas - self._prev_sim_deltas, -self.max_step_rad, self.max_step_rad)

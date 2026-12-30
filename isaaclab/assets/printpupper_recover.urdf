@@ -435,14 +435,14 @@
     <parent link="fl_shoulder_link_1" />
     <child link="fl_thigh_link_1" />
     <axis xyz="0.0 1.0 -0.0" />
-    <limit lower="-0.950000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.950000" upper="1.550000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="fl_upperknee_joint" type="revolute">
     <origin rpy="0 0 0" xyz="0.01865 0.02 -0.025" />
     <parent link="fl_shoulder_link_1" />
     <child link="fl_upperknee_link_1" />
     <axis xyz="0.0 1.0 -0.0" />
-    <limit lower="-0.900000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.900000" upper="1.800000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="bl_shoulder_joint" type="revolute">
     <origin rpy="0 0 0" xyz="-0.065582 0.045682 0.015" />
@@ -456,14 +456,14 @@
     <parent link="bl_shoulder_link_1" />
     <child link="bl_thigh_link_1" />
     <axis xyz="0.0 1.0 0.0" />
-    <limit lower="-0.950000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.950000" upper="1.550000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="bl_upperknee_joint" type="revolute">
     <origin rpy="0 0 0" xyz="-0.04885 0.02 -0.025" />
     <parent link="bl_shoulder_link_1" />
     <child link="bl_upperknee_link_1" />
     <axis xyz="0.0 1.0 0.0" />
-    <limit lower="-0.900000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.900000" upper="1.800000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="fl_lowerknee_joint" type="revolute">
     <origin rpy="0 0 0" xyz="0.035283 0.017 -0.035428" />
@@ -505,14 +505,14 @@
     <parent link="fr_shoulder_link_1" />
     <child link="fr_thigh_link_1" />
     <axis xyz="-0.0 1.0 0.0" />
-    <limit lower="-0.950000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.950000" upper="1.550000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="fr_upperknee_joint" type="revolute">
     <origin rpy="0 0 0" xyz="0.01865 -0.02 -0.025" />
     <parent link="fr_shoulder_link_1" />
     <child link="fr_upperknee_link_1" />
     <axis xyz="-0.0 1.0 0.0" />
-    <limit lower="-0.900000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.900000" upper="1.800000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="fr_lowerknee_joint" type="revolute">
     <origin rpy="0 0 0" xyz="0.035272 -0.017 -0.035439" />
@@ -540,14 +540,14 @@
     <parent link="br_shoulder_link_1" />
     <child link="br_thigh_link_1" />
     <axis xyz="-0.0 1.0 -0.0" />
-    <limit lower="-0.950000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.950000" upper="1.550000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="br_upperknee_joint" type="revolute">
     <origin rpy="0 0 0" xyz="-0.04885 -0.02 -0.025" />
     <parent link="br_shoulder_link_1" />
     <child link="br_upperknee_link_1" />
     <axis xyz="-0.0 1.0 -0.0" />
-    <limit lower="-0.900000" upper="1.750000" effort="3.2000" velocity="9.0000" />
+    <limit lower="-0.900000" upper="1.800000" effort="3.2000" velocity="9.0000" />
   </joint>
   <joint name="br_lowerknee_joint" type="revolute">
     <origin rpy="0 0 0" xyz="0.035491 -0.017 -0.035219" />

@@ -82,7 +82,8 @@ class RecoverActionsCfg:
         ema_alpha=0.70,            # Responsive enough for dynamic flip impulse while filtering chatter
         max_delta_per_step=0.22,   # ~11 rad/s servo slew limit @ 50 Hz
         clamp_to_joint_limits=True,  # Exact Pi 5 anti-windup + CAD collision-free limits
-        max_link_diff_rad=0.48,      # <= 27.5 deg clears both lowerknee<->thigh (+58d) and calf-screw<->lk (-41d)
+        max_link_diff_rad=0.48,      # <= 27.5 deg clears both lowerknee<->thigh and calf-screw<->lk
+        max_pin_dist_m=0.137,        # <= 137 mm (mu <= 131 deg, >=16 deg lag margin before 150 mm lowerknee snap!)
     )
 
 

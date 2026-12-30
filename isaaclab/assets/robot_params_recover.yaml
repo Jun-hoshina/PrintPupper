@@ -1,10 +1,13 @@
 # PrintPupper v0.2 (Raspberry Pi 5 port) physical & actuator parameters for Fall Recovery
 # Keeps exact 1719 g measured mass (incl. ~150 g 2S LiPo under belly & Pi 5 inside top box)
-# and closed-loop 4-bar linkage, with 100% CAD + real-hardware verified collision-free limits:
+# and closed-loop 4-bar linkage, with 100% CAD + real-hardware verified collision-free AND
+# tensile-singularity-safe limits (prevents 3D-printed lowerknee tensile failure!):
 #   - fl/fr_shoulder: [-0.40, +1.45] rad (-22.9..+83.1 deg; clears -27d inward & +87d outward base hits)
-#   - bl/br_shoulder: [-1.45, +0.30] rad (-83.1..+17.2 deg; clears +21d BL/BR inward base hit!)
-#   - thigh:          [-0.95, +1.75] rad (-54.4..+100.3 deg; clears -58d lowerknee<->thigh)
-#   - upperknee:      [-0.90, +1.75] rad (-51.6..+100.3 deg; clears -60d upperknee<->thigh-servo hard stop!)
+#   - bl/br_shoulder: [-1.45, +0.30] rad (-83.1..+17.2 deg; clears +21d BL/BR inward base hit)
+#   - thigh:          [-0.95, +1.55] rad (-54.4..+88.8 deg; strong +91mm back-side reach while keeping uk >= th+0.15!)
+#   - upperknee:      [-0.90, +1.80] rad (-51.6..+103.1 deg; clears -60d thigh-servo stop & leads thigh for >=20d lag margin!)
+#   - Runtime + training action guard additionally enforces exact 4-bar pin distance |P1(uk)-Kc(th)| <= 137 mm
+#     (mu <= 131 deg, tensile amplification <= 1.33x, >= 16 deg servo lag margin before 150 mm snap!).
 
 robot:
   name: "PrintPupper_v02_Recover"
@@ -20,8 +23,8 @@ robot:
 
   joint_limits_rad:
     shoulder: [-0.30, 0.30]
-    thigh: [-0.95, 1.75]
-    upperknee: [-0.90, 1.75]
+    thigh: [-0.95, 1.55]
+    upperknee: [-0.90, 1.80]
     lowerknee: [-2.80, 2.80]
     calf: [-2.80, 2.80]
 

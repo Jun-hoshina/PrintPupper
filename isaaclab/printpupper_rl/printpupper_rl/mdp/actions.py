@@ -31,6 +31,8 @@ class DelayedJointPositionAction(JointPositionAction):
         self._max_delta = float(cfg.max_delta_per_step)
         self._clamp_to_limits = bool(cfg.clamp_to_joint_limits)
         self._max_link_diff = float(cfg.max_link_diff_rad)
+        self._max_pin_dist = float(cfg.max_pin_dist_m)
+        self._min_pin_dist = float(cfg.min_pin_dist_m)
 
         # Cache per-joint limits and (thigh, upperknee) pairs in action-vector order for anti-windup & 4-bar guard
         self._j_lows = self._asset.data.soft_joint_pos_limits[:, self._joint_ids, 0]
@@ -110,6 +112,40 @@ class DelayedJointPositionAction(JointPositionAction):
                     q[:, uk_i] = torch.where(over, mid + sgn * half, uk)
             if self._clamp_to_limits:
                 q = torch.clamp(q, self._j_lows, self._j_highs)
+        if self._max_pin_dist > 0.0 and self._thigh_knee_pairs:
+            # Exact batched PrintPupper 4-bar pin distance projection |P1(uk) - Kc(th)| <= max_pin_dist_m
+            q = q.clone()
+            tx, tz = -0.077966, -0.077597
+            ux, uz = 0.035283, -0.035428
+            ox, oz = -0.005, -0.025
+            for th_i, uk_i in self._thigh_knee_pairs:
+                th = q[:, th_i]
+                uk = q[:, uk_i]
+                th_lo, th_hi = self._j_lows[:, th_i], self._j_highs[:, th_i]
+                uk_lo, uk_hi = self._j_lows[:, uk_i], self._j_highs[:, uk_i]
+                for _ in range(6):
+                    ct, st = torch.cos(th), torch.sin(th)
+                    cu, su = torch.cos(uk), torch.sin(uk)
+                    ax = tx * ct + tz * st
+                    az = -tx * st + tz * ct
+                    bx = ox + ux * cu + uz * su
+                    bz = oz - ux * su + uz * cu
+                    dx, dz = bx - ax, bz - az
+                    d = torch.sqrt(dx * dx + dz * dz + 1e-12)
+                    over = d > self._max_pin_dist
+                    under = (self._min_pin_dist > 0.0) & (d < self._min_pin_dist)
+                    bad = over | under
+                    if not torch.any(bad):
+                        break
+                    dd_dth = -(dx * az - dz * ax) / d
+                    dd_duk = +(dx * (bz - oz) - dz * (bx - ox)) / d
+                    err = torch.where(over, d - self._max_pin_dist, d - self._min_pin_dist)
+                    g2 = torch.clamp(dd_dth * dd_dth + dd_duk * dd_duk, min=1e-8)
+                    step = torch.where(bad, 1.05 * err / g2, torch.zeros_like(err))
+                    th = torch.clamp(th - step * dd_dth, th_lo, th_hi)
+                    uk = torch.clamp(uk - step * dd_duk, uk_lo, uk_hi)
+                q[:, th_i] = th
+                q[:, uk_i] = uk
         return q
 
     def process_actions(self, actions: torch.Tensor) -> None:
@@ -160,3 +196,9 @@ class DelayedJointPositionActionCfg(JointPositionActionCfg):
 
     max_link_diff_rad: float = 0.0
     """If > 0, symmetrically clamp |upperknee - thigh| <= max_link_diff_rad on all 4 legs."""
+
+    max_pin_dist_m: float = 0.0
+    """If > 0, project (thigh, upperknee) so exact 4-bar pin distance |P1(uk)-Kc(th)| <= max_pin_dist_m."""
+
+    min_pin_dist_m: float = 0.058
+    """Minimum 4-bar pin distance [m] when max_pin_dist_m > 0 (prevents compression binding)."""
