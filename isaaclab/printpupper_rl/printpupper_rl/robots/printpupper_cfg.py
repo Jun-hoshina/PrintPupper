@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import isaaclab.sim as sim_utils
-from isaaclab.actuators import ImplicitActuatorCfg
+from isaaclab.actuators import DCMotorCfg, ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
 
 _ASSETS_DIR = Path(__file__).resolve().parents[3] / "assets"
@@ -76,13 +76,21 @@ PRINTPUPPER_RECOVER_CFG = PRINTPUPPER_SIM2REAL_CFG.replace(
         ),
     ),
     actuators={
-        "active_motors": ImplicitActuatorCfg(
+        # Identified DS3235 270-deg linear DC-motor model (from 200 kHz bench data `DS3235調査_params.json`):
+        #   - Unloaded speed: 3.85 rad/s @ 4.59V -> ~5.8 rad/s @ 7.0V (2S LiPo under 12-servo load)
+        #   - Loaded stall torque: ~3.0 Nm (linearly decays to 0 Nm at 5.8 rad/s -> 4.35 W/servo max)
+        #   - Nyquist-stable at dt=0.005s: kp=20.0, kd=0.45, friction=0.04, armature=0.008 (stand z=0.1591m, 0 chatter!)
+        "active_motors": DCMotorCfg(
             joint_names_expr=ACTIVE_JOINT_EXPR,
-            effort_limit_sim=3.2,      # DS3235 270-deg @ 7.4V
-            velocity_limit_sim=9.0,    # ~0.115 s / 60 deg
-            stiffness=25.0,
-            damping=0.6,
-            armature=0.001,
+            effort_limit=3.0,
+            effort_limit_sim=3.0,
+            saturation_effort=3.0,
+            velocity_limit=5.8,
+            velocity_limit_sim=5.8,
+            stiffness=20.0,
+            damping=0.45,
+            friction=0.04,
+            armature=0.008,
         ),
         "passive_joints": ImplicitActuatorCfg(
             joint_names_expr=PASSIVE_JOINT_EXPR,

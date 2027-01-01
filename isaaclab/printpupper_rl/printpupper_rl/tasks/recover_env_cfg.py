@@ -77,10 +77,10 @@ class RecoverActionsCfg:
         joint_names=ACTIVE_JOINT_EXPR,
         scale=1.40,
         use_default_offset=True,
-        min_delay=0,
-        max_delay=2,               # 0-40 ms latency DR @ 50 Hz
+        min_delay=1,
+        max_delay=3,               # 20-60 ms real latency DR @ 50 Hz (DS3235 4ms+22ms onset + 100Hz PWM + 50Hz loop)
         ema_alpha=0.70,            # Responsive enough for dynamic flip impulse while filtering chatter
-        max_delta_per_step=0.22,   # ~11 rad/s servo slew limit @ 50 Hz
+        max_delta_per_step=0.14,   # ~7.0 rad/s command slew cap (DS3235 DCMotorCfg enforces real 5.8 rad/s curve)
         clamp_to_joint_limits=True,  # Exact Pi 5 anti-windup + CAD collision-free limits
         max_link_diff_rad=0.48,      # <= 27.5 deg clears both lowerknee<->thigh and calf-screw<->lk
         max_pin_dist_m=0.137,        # <= 137 mm (mu <= 131 deg, >=16 deg lag margin before 150 mm lowerknee snap!)
@@ -159,7 +159,16 @@ class RecoverEventCfg:
             "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
             "mass_distribution_params": (-0.15, 0.25),
             "operation": "add",
-            "recompute_inertia": False,
+            "recompute_inertia": True,
+        },
+    )
+
+    base_inertia = EventTerm(
+        func=mdp.randomize_rigid_body_inertia,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
+            "inertia_scale_range": (0.8, 1.6),
         },
     )
 
@@ -178,7 +187,7 @@ class RecoverEventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=ACTIVE_JOINT_EXPR),
-            "stiffness_distribution_params": (0.80, 1.20),
+            "stiffness_distribution_params": (0.75, 1.25),
             "damping_distribution_params": (0.70, 1.30),
             "operation": "scale",
         },

@@ -77,10 +77,9 @@ class PrintpupperRecBaseEnvCfg(PrintpupperRecoverEnvCfg):
         # Responsive authority so upside-down & side-lying reliably discover clean flips from scratch
         self.actions.joint_pos.scale = 1.40
         self.actions.joint_pos.ema_alpha = 0.65
-        self.actions.joint_pos.max_delta_per_step = 0.20
+        self.actions.joint_pos.max_delta_per_step = 0.14
 
-        # Gentle 4-bar margin + gentle canonical 3-phase keyframe prior (avoids singularity & flailing
-        # without making "play dead at 0W" locally optimal)
+        # Gentle 4-bar margin + gentle canonical 3-phase keyframe prior + anti-training-wheel breakout
         self.rewards.linkage_transmission = RewTerm(
             func=mdp.linkage_transmission_penalty,
             weight=-3.0,
@@ -95,6 +94,21 @@ class PrintpupperRecBaseEnvCfg(PrintpupperRecoverEnvCfg):
             func=mdp.canonical_recovery_keyframe_reward,
             weight=1.5,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=ACTIVE_JOINT_EXPR)},
+        )
+        self.rewards.upside_down_roll_rate = RewTerm(
+            func=mdp.upside_down_roll_rate_reward,
+            weight=0.5,
+            params={"asset_cfg": SceneEntityCfg("robot")},
+        )
+        self.rewards.upside_down_diag_cancel = RewTerm(
+            func=mdp.upside_down_diagonal_cancel_penalty,
+            weight=-1.2,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=ACTIVE_JOINT_EXPR)},
+        )
+        self.rewards.lr_leg_clearance = RewTerm(
+            func=mdp.lr_leg_clearance_penalty,
+            weight=-6.0,
+            params={"asset_cfg": SceneEntityCfg("robot"), "min_dist_m": 0.060},
         )
 
         # Clean horizontal 4-foot neutral standing
@@ -152,12 +166,12 @@ class PrintpupperRecASmoothEnergyEnvCfg(PrintpupperRecoverEnvCfg):
         # penalize diagonal FL+BR opposition when upside-down, under wider Pi 5 COM/friction DR!
         self.rewards.upside_down_roll_rate = RewTerm(
             func=mdp.upside_down_roll_rate_reward,
-            weight=3.5,
+            weight=3.0,
             params={"asset_cfg": SceneEntityCfg("robot")},
         )
         self.rewards.upside_down_diag_cancel = RewTerm(
             func=mdp.upside_down_diagonal_cancel_penalty,
-            weight=-1.2,
+            weight=-0.15,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=ACTIVE_JOINT_EXPR)},
         )
         self.events.physics_material.params["static_friction_range"] = (0.35, 1.40)
@@ -215,12 +229,12 @@ class PrintpupperRecBStrictLinkageEnvCfg(PrintpupperRecoverEnvCfg):
         # penalize diagonal FL+BR opposition when upside-down, under wider Pi 5 COM/friction DR!
         self.rewards.upside_down_roll_rate = RewTerm(
             func=mdp.upside_down_roll_rate_reward,
-            weight=3.5,
+            weight=3.0,
             params={"asset_cfg": SceneEntityCfg("robot")},
         )
         self.rewards.upside_down_diag_cancel = RewTerm(
             func=mdp.upside_down_diagonal_cancel_penalty,
-            weight=-1.2,
+            weight=-0.15,
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=ACTIVE_JOINT_EXPR)},
         )
         self.events.physics_material.params["static_friction_range"] = (0.35, 1.40)
@@ -239,8 +253,8 @@ class PrintpupperRecBStrictLinkageEnvCfg_PLAY(PrintpupperRecBStrictLinkageEnvCfg
         self.scene.num_envs = 16
         self.observations.policy.enable_corruption = False
         self.observations.policy.projected_gravity.params["bias_range"] = 0.0
-        self.actions.joint_pos.min_delay = 1
-        self.actions.joint_pos.max_delay = 1
+        self.actions.joint_pos.min_delay = 2
+        self.actions.joint_pos.max_delay = 2
 
 
 ##

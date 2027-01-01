@@ -308,14 +308,22 @@ def clamp_sim_deltas_with_link_guard(
             cap = (1.0 - ramp) * max_unconstrained + ramp * max_lr_sh_sum_rad
             excess = (out_l + out_r) - cap
             if excess > 0.0:
-                new_l = max(lo_out_l, out_l - 0.5 * excess)
-                new_r = max(lo_out_r, out_r - 0.5 * excess)
-                rem = (new_l + new_r) - cap
-                if rem > 1e-6:
-                    if new_l - lo_out_l > new_r - lo_out_r:
-                        new_l = max(lo_out_l, new_l - rem)
-                    else:
-                        new_r = max(lo_out_r, new_r - rem)
+                # Avoid BOTH (+0.75, +0.75) symmetric training wheels AND (+1.45, +0.05) flush retraction:
+                # - If nearly symmetric & high, break symmetry cleanly to unilateral peak-protrusion push (+0.70)
+                #   vs retracted opposite side (-0.15), eliminating bilateral training wheels!
+                # - Otherwise subtract 50/50 preserving existing asymmetry & staying in the dorsal push band!
+                if abs(out_l - out_r) < 0.08 and min(out_l, out_r) > 0.70 and cap >= 1.48:
+                    new_l = max(lo_out_l, min(hi_out_l, 0.70))
+                    new_r = max(lo_out_r, min(hi_out_r, min(-0.15, cap - new_l)))
+                else:
+                    new_l = max(lo_out_l, out_l - 0.5 * excess)
+                    new_r = max(lo_out_r, out_r - 0.5 * excess)
+                    rem = (new_l + new_r) - cap
+                    if rem > 1e-6:
+                        if new_l - lo_out_l > new_r - lo_out_r:
+                            new_l = max(lo_out_l, new_l - rem)
+                        else:
+                            new_r = max(lo_out_r, new_r - rem)
                 q[sh_l] = sgn * new_l
                 q[sh_r] = sgn * new_r
     return q

@@ -41,6 +41,43 @@ def _format_xyz(vec: np.ndarray) -> str:
     return f"{vec[0]:.6f} {vec[1]:.6f} {vec[2]:.6f}"
 
 
+def _box_inertia_com(mass: float, dx: float, dy: float, dz: float) -> np.ndarray:
+    """3x3 inertia tensor [kg*m^2] of a uniform solid cuboid (dx, dy, dz) about its own CoM."""
+    return np.diag(
+        [
+            mass * (dy * dy + dz * dz) / 12.0,
+            mass * (dx * dx + dz * dz) / 12.0,
+            mass * (dx * dx + dy * dy) / 12.0,
+        ]
+    )
+
+
+def _compose_parallel_axis(
+    shell_mass: float,
+    shell_com: np.ndarray,
+    shell_inertia: np.ndarray,
+    sub_boxes: list[dict],
+) -> Tuple[float, np.ndarray, np.ndarray]:
+    """Combine a 3D-printed CAD shell with rigid sub-component boxes via exact 3D parallel-axis theorem."""
+    if shell_mass <= 0.001:
+        raise ValueError(f"Remaining shell mass too small: {shell_mass:.4f} kg")
+    parts = [(shell_mass, shell_com, shell_inertia)]
+    for comp in sub_boxes:
+        m = float(comp["mass_kg"])
+        pos = np.array(comp["pos_m"], dtype=np.float64)
+        dx, dy, dz = [float(v) for v in comp["box_m"]]
+        parts.append((m, pos, _box_inertia_com(m, dx, dy, dz)))
+
+    total_m = sum(m for m, _, _ in parts)
+    com = sum(m * p for m, p, _ in parts) / total_m
+    eye3 = np.eye(3, dtype=np.float64)
+    inertia = np.zeros((3, 3), dtype=np.float64)
+    for m, p, I_c in parts:
+        r = p - com
+        inertia += I_c + m * (float(np.dot(r, r)) * eye3 - np.outer(r, r))
+    return total_m, com, inertia
+
+
 def _verify_positive_definite_inertia(link_name: str, inertia_el: ET.Element) -> None:
     ixx = float(inertia_el.get("ixx", "0"))
     iyy = float(inertia_el.get("iyy", "0"))
@@ -168,31 +205,69 @@ def main() -> None:
     if base_new_mass <= 0.1:
         raise ValueError(f"Invalid base_link mass {base_new_mass:.4f} kg (non_base={non_base_mass:.4f})")
 
-    # Apply new masses and consistently scale inertia tensors
+    # Apply new masses and inertia tensors (either exact component-based parallel-axis or legacy uniform scaling)
+    comp_cfg: Dict[str, dict] = params.get("component_inertia", {})
     total_mass_check = 0.0
-    print(f"{'Link':25s} | {'Old (g)':>9s} | {'New (g)':>9s} | {'Scale':>6s}")
-    print("-" * 60)
+    print(f"{'Link':25s} | {'Old (g)':>9s} | {'New (g)':>9s} | {'Mode':>10s} | {'CoM (mm)':>24s} | {'Diag I (kg*cm^2)'}")
+    print("-" * 115)
     for lname, link in links_by_name.items():
         inertial = link.find("inertial")
         m_el = inertial.find("mass")
         i_el = inertial.find("inertia")
+        orig_el = inertial.find("origin")
         old_m = float(m_el.get("value"))
-        if lname == "base_link":
-            new_m = base_new_mass
-            if base_com is not None:
-                inertial.find("origin").set("xyz", _format_xyz(np.array(base_com, dtype=np.float64)))
+        old_com = _parse_xyz(orig_el.get("xyz", "0 0 0"))
+        old_I = np.array(
+            [
+                [float(i_el.get("ixx", "0")), float(i_el.get("ixy", "0")), float(i_el.get("ixz", "0"))],
+                [float(i_el.get("ixy", "0")), float(i_el.get("iyy", "0")), float(i_el.get("iyz", "0"))],
+                [float(i_el.get("ixz", "0")), float(i_el.get("iyz", "0")), float(i_el.get("izz", "0"))],
+            ],
+            dtype=np.float64,
+        )
+        new_m = base_new_mass if lname == "base_link" else float(overrides.get(lname, old_m))
+
+        if lname in comp_cfg:
+            boxes = comp_cfg[lname].get("boxes", [])
+            fixed_m = sum(float(c["mass_kg"]) for c in boxes)
+            shell_m = new_m - fixed_m
+            shell_I = old_I * (shell_m / old_m)
+            comp_m, new_com, new_I = _compose_parallel_axis(shell_m, old_com, shell_I, boxes)
+            assert abs(comp_m - new_m) < 1e-6
+            orig_el.set("xyz", _format_xyz(new_com))
+            m_el.set("value", f"{new_m:.6f}")
+            i_el.set("ixx", f"{new_I[0, 0]:.8g}")
+            i_el.set("ixy", f"{new_I[0, 1]:.8g}")
+            i_el.set("ixz", f"{new_I[0, 2]:.8g}")
+            i_el.set("iyy", f"{new_I[1, 1]:.8g}")
+            i_el.set("iyz", f"{new_I[1, 2]:.8g}")
+            i_el.set("izz", f"{new_I[2, 2]:.8g}")
+            mode_str = f"comp({len(boxes)})"
         else:
-            new_m = float(overrides.get(lname, old_m))
-        scale = new_m / old_m
-        m_el.set("value", f"{new_m:.6f}")
-        for attr in ("ixx", "ixy", "ixz", "iyy", "iyz", "izz"):
-            val = float(i_el.get(attr, "0")) * scale
-            i_el.set(attr, f"{val:.8g}")
+            if lname == "base_link" and base_com is not None:
+                new_com = np.array(base_com, dtype=np.float64)
+                orig_el.set("xyz", _format_xyz(new_com))
+            else:
+                new_com = old_com
+            scale = new_m / old_m
+            new_I = old_I * scale
+            m_el.set("value", f"{new_m:.6f}")
+            for attr in ("ixx", "ixy", "ixz", "iyy", "iyz", "izz"):
+                val = float(i_el.get(attr, "0")) * scale
+                i_el.set(attr, f"{val:.8g}")
+            mode_str = f"{scale:5.2f}x"
+
         _verify_positive_definite_inertia(lname, i_el)
         total_mass_check += new_m
-        print(f"{lname:25s} | {old_m * 1000:9.2f} | {new_m * 1000:9.2f} | {scale:6.2f}x")
+        com_mm = new_com * 1000.0
+        diag_cm2 = np.diag(new_I) * 1e4
+        print(
+            f"{lname:25s} | {old_m * 1000:9.2f} | {new_m * 1000:9.2f} | {mode_str:>10s} | "
+            f"({com_mm[0]:+6.1f},{com_mm[1]:+6.1f},{com_mm[2]:+6.1f}) | "
+            f"({diag_cm2[0]:6.2f}, {diag_cm2[1]:6.2f}, {diag_cm2[2]:6.2f})"
+        )
 
-    print("-" * 60)
+    print("-" * 115)
     print(f"Total mass: {total_mass_check * 1000:.2f} g (target: {target_total * 1000:.2f} g)")
     assert abs(total_mass_check - target_total) < 1e-4
 

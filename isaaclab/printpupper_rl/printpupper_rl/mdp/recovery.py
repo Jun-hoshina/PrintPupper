@@ -521,14 +521,44 @@ def upside_down_roll_rate_reward(
     return gate * wx_abs
 
 
+def randomize_rigid_body_inertia(
+    env: ManagerBasedRLEnv,
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg,
+    inertia_scale_range: tuple[float, float] = (0.8, 1.6),
+) -> None:
+    """Randomize rigid-body inertia tensors via congruence scaling D^(1/2) I D^(1/2) (strictly positive-definite)."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    if env_ids is None:
+        env_ids = torch.arange(env.scene.num_envs, device="cpu", dtype=torch.int32)
+    else:
+        env_ids = env_ids.to(device="cpu", dtype=torch.int32)
+
+    inertias = asset.root_physx_view.get_inertias().clone()  # (N, B, 9) on CPU
+    if asset_cfg.body_ids == slice(None):
+        body_ids = torch.arange(asset.num_bodies, dtype=torch.long)
+    else:
+        body_ids = torch.as_tensor(asset_cfg.body_ids, dtype=torch.long)
+
+    lo, hi = float(inertia_scale_range[0]), float(inertia_scale_range[1])
+    scales = torch.empty((len(env_ids), len(body_ids), 3), dtype=inertias.dtype).uniform_(lo, hi)
+    sqrt_s = torch.sqrt(scales)
+    # Build 3x3 congruence multiplier sqrt(s_i * s_j) -> preserves symmetry & positive-definiteness!
+    mult = (sqrt_s.unsqueeze(-1) * sqrt_s.unsqueeze(-2)).reshape(len(env_ids), len(body_ids), 9)
+    inertias[env_ids.long()[:, None], body_ids[None, :], :] *= mult
+    asset.root_physx_view.set_inertias(inertias, env_ids)
+
+
 def upside_down_diagonal_cancel_penalty(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Penalize diagonal shoulder opposition (e.g. FL+BR outward cancelling roll torque) when upside-down.
+    """Penalize BOTH diagonal cancellation AND symmetric bilateral outward training-wheels when upside-down.
 
-    Forces coordinated same-side 2-leg roll push (FL+BL together or FR+BR together) so the robot
-    never stalls in a flat-back diagonal local minimum on high-friction real surfaces.
+    At th=+1.55, uk=+1.80, dorsal protrusion peaks at sh_out=+0.50..+0.75 (+32mm above back), whereas
+    symmetric (+0.75, +0.75) acts as bilateral training wheels that trap the robot flat on its back.
+    Penalizing both same-side mismatch AND bilateral outward opening forces an asymmetric 1-side push
+    (push side sh_out=+0.60..+0.75, opposite side sh_out=-0.30..0.00)!
     """
     asset: Articulation = env.scene[asset_cfg.name]
     cache_attr = "_pp_rec_sh_idx"
@@ -549,7 +579,11 @@ def upside_down_diagonal_cancel_penalty(
     br_out = -q[:, idx["br_shoulder_joint"]]
 
     same_side_mismatch = torch.square(fl_out - bl_out) + torch.square(fr_out - br_out)
-    return gate * same_side_mismatch
+    left_out = 0.5 * (fl_out + bl_out)
+    right_out = 0.5 * (fr_out + br_out)
+    # Penalize both left and right sides opening outward simultaneously (> +0.15 rad) -> breaks training-wheel stall!
+    bilateral_wheels = torch.square(torch.clamp(torch.minimum(left_out, right_out) - 0.15, min=0.0))
+    return gate * (same_side_mismatch + 2.5 * bilateral_wheels)
 
 
 def lr_leg_clearance_penalty(

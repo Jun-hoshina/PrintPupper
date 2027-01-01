@@ -179,12 +179,20 @@ class DelayedJointPositionAction(JointPositionAction):
                 cap = (1.0 - ramp) * (hi_out_l + hi_out_r) + ramp * self._max_lr_sh_sum
                 excess = torch.clamp((out_l + out_r) - cap, min=0.0)
                 if torch.any(excess > 0.0):
+                    # Avoid BOTH (+0.75, +0.75) symmetric training wheels AND (+1.45, +0.05) flush retraction:
                     new_l = torch.maximum(lo_out_l, out_l - 0.5 * excess)
                     new_r = torch.maximum(lo_out_r, out_r - 0.5 * excess)
                     rem = torch.clamp((new_l + new_r) - cap, min=0.0)
                     l_has_room = (new_l - lo_out_l) > (new_r - lo_out_r)
                     new_l = torch.where(l_has_room, torch.maximum(lo_out_l, new_l - rem), new_l)
                     new_r = torch.where(~l_has_room, torch.maximum(lo_out_r, new_r - rem), new_r)
+                    # Break exact bilateral training-wheel symmetry -> unilateral peak-protrusion (+0.70, -0.15)
+                    sym_trap = (excess > 0.0) & ((out_l - out_r).abs() < 0.08) & (torch.minimum(out_l, out_r) > 0.70) & (cap >= 1.48)
+                    if torch.any(sym_trap):
+                        bl_l = torch.clamp(torch.full_like(new_l, 0.70), lo_out_l, hi_out_l)
+                        bl_r = torch.clamp(torch.minimum(torch.full_like(new_r, -0.15), cap - bl_l), lo_out_r, hi_out_r)
+                        new_l = torch.where(sym_trap, bl_l, new_l)
+                        new_r = torch.where(sym_trap, bl_r, new_r)
                     q[:, sh_l] = sgn * new_l
                     q[:, sh_r] = sgn * new_r
         return q

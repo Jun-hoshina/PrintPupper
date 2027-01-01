@@ -85,40 +85,41 @@ class AlgorithmicRecoveryController:
                     m[i1], m[i2] = v[i2], v[i1]
             return m
 
-        # Dorsal-collision-free & tensile-safe asymmetric back-tipping keyframes (distilled from dorsal-safe RecB v5):
-        #   Every knot strictly obeys BL_out+BR_out <= 1.50 rad (MinBLBR >= 74 mm!), FL_out+FR_out <= 1.50 rad,
-        #   th <= +1.55, uk <= +1.80, and d <= 137 mm!
+        # Real-DS3235-verified asymmetric back-tipping keyframes (v7, for mirror=False / gy >= 0 = LEFT side down):
+        #   Combines FR calf-tip dorsal sweep (sh_out=-0.40, uk>th) with peak-protrusion asymmetric BR=+0.88/BL=+0.55
+        #   dorsal push (distilled directly from 100%-success RecB trajectory on rebuilt component-based DS3235 physics!).
+        #   Strictly obeys BL_out+BR_out <= 1.50 (no dorsal collision), zero symmetric (+0.75,+0.75) training wheels,
+        #   and d <= 137 mm on every knot.
         tip_keyframes_l = [
-            (0.02, make_pose((+0.09, +0.09, +0.09), (-0.09, +0.09, +0.09), (+0.09, +0.09, +0.09), (-0.09, -0.09, -0.04))),
-            (0.12, make_pose((+0.54, +0.54, +0.54), (-0.37, +0.54, +0.54), (+0.54, +0.54, +0.54), (-0.28, +0.36, +0.41))),
-            (0.22, make_pose((+0.99, +0.99, +0.99), (-0.40, +0.99, +0.99), (+0.74, +0.99, +0.99), (+0.06, +0.81, +0.86))),
-            (0.32, make_pose((+1.38, +1.39, +1.48), (-0.40, +1.39, +1.48), (+0.75, +1.39, +1.48), (+0.51, +1.26, +1.31))),
-            (0.42, make_pose((+1.13, +1.54, +1.77), (-0.40, +1.54, +1.77), (+0.49, +1.23, +1.61), (+0.91, +1.32, +1.42))),
-            (0.52, make_pose((+0.95, +1.55, +1.80), (-0.40, +1.40, +1.79), (+0.72, +1.20, +1.67), (+0.77, +1.38, +1.48))),
-            (0.62, make_pose((+0.73, +1.55, +1.80), (-0.40, +1.15, +1.62), (+0.75, +1.40, +1.79), (+0.75, +1.45, +1.69))),
-            (0.72, make_pose((+0.52, +1.55, +1.80), (-0.40, +0.90, +1.38), (+0.66, +1.48, +1.80), (+0.84, +1.32, +1.70))),
-            (0.82, make_pose((+0.26, +1.55, +1.80), (-0.40, +0.45, +0.93), (+0.85, +1.40, +1.80), (+0.65, +1.12, +1.59))),
-            (0.92, make_pose((-0.19, +1.55, +1.80), (-0.08, +0.00, +0.48), (+1.25, +1.17, +1.65), (+0.33, +0.77, +1.25))),
-            (1.02, make_pose((-0.38, +1.55, +1.80), (+0.37, -0.45, +0.03), (+1.43, +0.72, +1.20), (+0.26, +0.38, +0.84))),
-            (1.12, make_pose((-0.40, +1.55, +1.80), (+0.82, -0.86, -0.42), (+1.34, +0.27, +0.75), (+0.59, +0.04, +0.51))),
+            (0.00, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
+            (0.14, make_pose((+0.45, +0.42, +0.40), (-0.35, +0.44, +0.36), (+0.42, +0.42, +0.40), (-0.25, +0.34, +0.42))),
+            (0.28, make_pose((+0.98, +0.95, +0.94), (-0.40, +0.98, +0.90), (+0.72, +0.96, +0.94), (-0.05, +0.88, +0.96))),
+            (0.42, make_pose((+1.38, +1.42, +1.50), (-0.40, +1.44, +1.48), (+0.68, +1.40, +1.50), (+0.52, +1.38, +1.52))),
+            (0.56, make_pose((+1.12, +1.52, +1.78), (-0.40, +1.52, +1.78), (+0.54, +1.20, +1.64), (+0.88, +1.35, +1.44))),
+            (0.70, make_pose((+0.88, +1.52, +1.78), (-0.40, +1.22, +1.72), (+0.64, +1.34, +1.76), (+0.84, +1.46, +1.68))),
+            (0.86, make_pose((+0.58, +1.52, +1.78), (-0.40, +0.98, +1.48), (+0.62, +1.50, +1.78), (+0.86, +1.44, +1.70))),
+            (1.02, make_pose((+0.25, +1.52, +1.78), (-0.40, +0.45, +1.00), (+0.70, +1.45, +1.78), (+0.78, +1.10, +1.52))),
+            (1.18, make_pose((-0.18, +1.52, +1.78), (+0.10, -0.05, +0.48), (+1.22, +1.16, +1.64), (+0.30, +0.65, +1.10))),
+            (1.34, make_pose((-0.38, +1.52, +1.78), (+0.60, -0.60, -0.05), (+1.38, +0.64, +1.14), (+0.50, +0.20, +0.62))),
         ]
         self.tip_t_knots = np.array([t for t, _ in tip_keyframes_l], dtype=np.float32)
         self.tip_q_l = np.stack([q for _, q in tip_keyframes_l], axis=0)
         self.tip_q_r = np.stack([mirror_lr(q) for _, q in tip_keyframes_l], axis=0)
-        self.p_tip_l = self.tip_q_l[2].copy()
-        self.p_tip_r = self.tip_q_r[2].copy()
+        self.p_tip_l = self.tip_q_l[4].copy()
+        self.p_tip_r = self.tip_q_r[4].copy()
 
-        # Tensile-safe & dorsal-collision-free side-lift keyframes (outward-first fold -> tuck FL -> strong FR+BL kick).
-        # Every high-thigh knot obeys th <= +1.52, uk <= +1.78, d <= 136 mm, AND BL_out+BR_out <= 1.50 (gap >= 74 mm!).
+        # Real-DS3235-verified side-lift keyframes (v8, for mirror=False / gy > 0 = LEFT side down):
+        #   Directly distilled from RecB's 100%-success side-left trajectory on the rebuilt component-based DS3235
+        #   model, handing off into symmetric low Prone-Crouch Settle (0.50 s) -> Slow Stand-Up (1.00 s) at tilt < 35 deg!
         keyframes_l = [
             (0.00, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
-            (0.25, make_pose((+0.85, +1.35, +1.55), (-0.40, +1.10, +1.45), (+0.80, +1.35, +1.55), (+0.40, +1.15, +1.48))),
-            (0.50, make_pose((-0.38, +1.52, +1.78), (-0.30, +0.55, +1.00), (+0.95, +1.15, +1.60), (+0.45, +1.15, +1.55))),
-            (0.72, make_pose((-0.38, +1.52, +1.78), (+0.45, -0.35, +0.10), (+1.44, +0.40, +0.88), (+0.05, +0.45, +0.88))),
-            (0.96, make_pose((-0.25, +1.35, +1.76), (+0.95, -0.94, -0.62), (+1.35, -0.45, +0.02), (+0.65, -0.15, +0.25))),
-            (1.18, make_pose((+0.30, +0.75, +1.18), (+0.65, -0.85, -0.55), (+0.95, -0.55, -0.12), (+0.55, -0.20, +0.15))),
-            (1.42, make_pose((+0.25, +0.12, +0.30), (+0.05, -0.18, -0.10), (+0.05, -0.18, -0.08), (+0.05, -0.10, +0.00))),
-            (1.75, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
+            (0.24, make_pose((-0.18, +1.05, +1.28), (+0.35, +0.40, +0.55), (-0.22, +1.48, +1.68), (-0.12, +0.34, +0.25))),
+            (0.48, make_pose((-0.38, +1.50, +1.76), (+0.20, +0.18, +0.28), (+0.25, +1.48, +1.72), (-0.26, +0.28, +0.58))),
+            (0.72, make_pose((-0.38, +1.52, +1.78), (+0.35, -0.42, -0.25), (+0.95, +0.85, +1.15), (+0.05, +0.35, +0.76))),
+            (0.96, make_pose((-0.36, +1.45, +1.76), (+0.62, -0.78, -0.48), (+1.32, +0.45, +0.85), (+0.35, +0.15, +0.55))),
+            (1.20, make_pose((+0.15, +0.92, +1.32), (+0.35, -0.92, -0.68), (+0.92, -0.25, +0.12), (+0.45, +0.06, +0.30))),
+            (1.46, make_pose((+0.30, +0.35, +0.62), (+0.05, -0.42, -0.22), (+0.35, -0.25, -0.05), (+0.05, -0.10, +0.12))),
+            (1.78, make_pose((+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00), (+0.00, +0.00, +0.00))),
         ]
         self.t_knots = np.array([t for t, _ in keyframes_l], dtype=np.float32)
         self.q_l = np.stack([q for _, q in keyframes_l], axis=0)
@@ -159,7 +160,7 @@ class AlgorithmicRecoveryController:
         self.in_roll_finish = False
         self.tip_t = 0.0
         self.roll_t = 0.0
-        self.t_sched = self.t_end if tilt_deg < 45.0 else 0.0
+        self.t_sched = self.t_end if tilt_deg < 45.0 else (0.62 if tilt_deg < 135.0 else 0.0)
         self.mirror = bool(g[1] < 0.0)
         self.pre_unfold_front = False
         self.catching_neutral = tilt_deg < 30.0
@@ -187,22 +188,22 @@ class AlgorithmicRecoveryController:
         tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(-g[2])))))
         dt_eff = float(dt) * self.speed_scale
 
-        # Phase 0 (UPSIDE_TIP): dorsal-safe (BL+BR<=1.50, blbr>=74mm) asymmetric sweep-tip!
-        # Exits cleanly onto side-lift kick (t_sched=0.72 matches tip_q_l(1.00)) once tilt < 105 deg
-        # (or tilt < 145 deg with |gy| > 0.35 after the 0.85 s sweep completes), and rocks if stuck >= 1.25 s.
+        # Phase 0 (UPSIDE_TIP): real-DS3235-verified asymmetric dorsal sweep-tip!
+        # Waits for the full asymmetric sweep (t >= 0.95s) before handing off at side-lying (tilt < 95 deg),
+        # or exits immediately if chassis already rolled far (< 75 deg). Rocks to opposite side if stuck >= 1.50 s.
         if self.in_tip:
             self.tip_t += dt_eff
-            rolled_onto_side = (self.tip_t >= 0.85) and (tilt_deg < 92.0) and (abs(gy) > 0.65)
-            rolled_late = (self.tip_t >= 1.15) and (tilt_deg < 145.0) and (abs(gy) > 0.25)
-            rolled_far = (self.tip_t >= 0.30) and (tilt_deg < 70.0)
+            rolled_onto_side = (self.tip_t >= 0.95) and (tilt_deg < 98.0) and (abs(gy) > 0.65)
+            rolled_late = (self.tip_t >= 1.25) and (tilt_deg < 145.0) and (abs(gy) > 0.25)
+            rolled_far = (self.tip_t >= 0.30) and (tilt_deg < 72.0)
             if rolled_onto_side or rolled_late or rolled_far:
                 if abs(gy) > 0.15:
                     self.mirror = bool(gy < 0.0)
                 self.in_tip = False
                 self.in_roll_finish = False
-                self.t_sched = 0.85 if tilt_deg < 95.0 else 0.50
+                self.t_sched = 0.85 if tilt_deg < 95.0 else 0.55
                 self.pre_unfold_front = False
-            elif self.tip_t >= 1.35:
+            elif self.tip_t >= 1.50:
                 self.mirror = not self.mirror
                 self.tip_t = 0.0
                 self.tip_rock_flips += 1
@@ -270,12 +271,21 @@ class AlgorithmicRecoveryController:
 
         self.t_sched += dt_eff
 
+        # Fast escape to UPSIDE_TIP if a side-lying push accidentally rolls onto the back (>148 deg)
+        if self.t_sched >= 0.90 and tilt_deg > 148.0:
+            self.mirror = bool(gy < 0.0)
+            self.in_tip = True
+            self.tip_t = 0.0
+            self.t_sched = 0.0
+            self.retry_count += 1
+            return (self.p_tip_r if self.mirror else self.p_tip_l).copy(), False
+
         # Retry if still tilted after completing schedule
         if self.t_sched >= self.t_end + 0.30 and tilt_deg > 30.0:
             self.mirror = bool(gy < 0.0)
             self.in_tip = tilt_deg >= 135.0
             self.tip_t = 0.0
-            self.t_sched = 0.0
+            self.t_sched = 0.0 if self.in_tip else 0.62
             self.pre_unfold_front = False
             self.catching_neutral = False
             self.catch_t = 0.0
@@ -319,9 +329,10 @@ class RLRecoveryController:
         self._history = TermMajorHistoryBuffer(term_specs, history_length)
         self._last_action = np.zeros(12, dtype=np.float32)
 
-        # Tensile-safe & dorsal-collision-free same-side 2-leg upside-down breakout poses:
-        #   FL=(+1.42,+1.52,+1.76), BL=(+1.42,+1.52,+1.76), FR=(-0.40,+1.52,+1.76), BR=(+0.05,+1.15,+1.50)
-        #   -> FL_out+FR_out = 1.02 <= 1.50 rad, BL_out+BR_out = 1.47 <= 1.50 rad (BL-BR gap >= 67 mm!), d <= 132 mm!
+        # Peak dorsal-protrusion (+32mm @ sh_out=+0.65) asymmetric same-side 2-leg upside-down breakout:
+        #   FL=(+0.65,+1.52,+1.76), BL=(+0.65,+1.52,+1.76) push +32mm above back;
+        #   FR=(-0.25,+0.25,+0.35), BR=(-0.25,+0.25,+0.35) stay retracted (zero bilateral training-wheels!).
+        #   -> FL_out+FR_out = +0.40 <= 1.50 rad, BL_out+BR_out = +0.40 <= 1.50 rad (BL-BR gap > 160 mm!), d <= 132 mm!
         idx = {n: i for i, n in enumerate(self.active_joint_names)}
 
         def _make_pose(fl, fr, bl, br) -> np.ndarray:
@@ -342,10 +353,10 @@ class RLRecoveryController:
             return m
 
         self._kick_left = _make_pose(
-            (+1.42, +1.52, +1.76),
-            (-0.40, +1.52, +1.76),
-            (+1.42, +1.52, +1.76),
-            (+0.05, +1.15, +1.50),
+            (+0.65, +1.52, +1.76),
+            (-0.25, +0.25, +0.35),
+            (+0.65, +1.52, +1.76),
+            (-0.25, +0.25, +0.35),
         )
         self._kick_right = _mirror_lr(self._kick_left)
         self._upside_stall_t = 0.0

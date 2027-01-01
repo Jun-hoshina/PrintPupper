@@ -364,8 +364,13 @@ class TestRecoveryControllers(unittest.TestCase):
         self.assertFalse(ready)
         # Verify same-side left push, tensile-safe pin distance (<= 137 mm), AND dorsal BL-BR / FL-FR clearance (>= 60 mm)!
         idx = {n: i for i, n in enumerate(ctrl.active_joint_names)}
-        self.assertGreater(float(q_brk[idx["fl_shoulder_joint"]]), 1.0)
-        self.assertLess(float(q_brk[idx["bl_shoulder_joint"]]), -1.0)
+        # Peak dorsal-protrusion (+32mm @ sh_out=+0.65) asymmetric push: left pushes (+0.65), right retracts (-0.25)
+        self.assertGreaterEqual(float(q_brk[idx["fl_shoulder_joint"]]), 0.50)
+        self.assertLessEqual(float(q_brk[idx["fl_shoulder_joint"]]), 0.80)
+        self.assertGreaterEqual(float(-q_brk[idx["bl_shoulder_joint"]]), 0.50)
+        self.assertLessEqual(float(-q_brk[idx["bl_shoulder_joint"]]), 0.80)
+        self.assertLessEqual(float(q_brk[idx["fr_shoulder_joint"]]), 0.0)
+        self.assertLessEqual(float(-q_brk[idx["br_shoulder_joint"]]), 0.0)
         self.assertLessEqual(
             float(-q_brk[idx["bl_shoulder_joint"]] - q_brk[idx["br_shoulder_joint"]]),
             DEFAULT_RECOVERY_MAX_LR_SH_SUM_RAD + 1e-4,
@@ -401,15 +406,15 @@ class TestRecoveryControllers(unittest.TestCase):
             ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.in_tip)
 
-        # After 1.40 s total stuck flat upside-down -> must flip mirror to rock the opposite way!
-        for _ in range(45):
+        # After 1.60 s total stuck flat upside-down -> must flip mirror to rock the opposite way!
+        for _ in range(55):
             ctrl.step(np.array([0.0, -0.09, 0.995], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertTrue(ctrl.in_tip)
         self.assertGreaterEqual(ctrl.tip_rock_flips, 1)
         self.assertNotEqual(ctrl.mirror, initial_mirror)
 
         # Once chassis genuinely rolls onto the left side (gy=+0.999, tilt=88 deg) -> exit UPSIDE_TIP & lock mirror=False!
-        for _ in range(45):
+        for _ in range(55):
             ctrl.step(np.array([0.0, 0.999, -0.035], dtype=np.float32), np.zeros(3, dtype=np.float32), dt=0.02)
         self.assertFalse(ctrl.in_tip)
         self.assertFalse(ctrl.mirror)
@@ -437,6 +442,9 @@ class TestRecoveryControllers(unittest.TestCase):
         )
         self.assertLessEqual(float(q_safe[idx["fl_shoulder_joint"]] + q_safe[idx["fr_shoulder_joint"]]), 1.5001)
         self.assertLessEqual(float(-q_safe[idx["bl_shoulder_joint"]] - q_safe[idx["br_shoulder_joint"]]), 1.5001)
+        # Symmetric excess must break cleanly into unilateral peak-protrusion (+0.70) vs retracted (-0.15)
+        self.assertAlmostEqual(float(-q_safe[idx["bl_shoulder_joint"]]), 0.70, places=3)
+        self.assertAlmostEqual(float(-q_safe[idx["br_shoulder_joint"]]), -0.15, places=3)
         flfr_m, blbr_m = compute_lr_knee_gap_m(q_safe, names)
         self.assertGreaterEqual(flfr_m, 0.055)
         self.assertGreaterEqual(blbr_m, 0.055)

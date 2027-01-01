@@ -21,6 +21,7 @@ from .recovery import (  # noqa: F401
     non_foot_contact_penalty,
     passive_joint_angle_penalty,
     physics_blowup,
+    randomize_rigid_body_inertia,
     recovered_success_bonus,
     reset_fallen_root,
     root_height_obs,

@@ -38,6 +38,7 @@ parser.add_argument("--checkpoint", type=Path, default=None, help="Optional expl
 parser.add_argument("--label", type=str, default=None, help="Optional custom HUD label for videos.")
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--friction", type=float, default=0.80)
+parser.add_argument("--delay", type=int, default=2, help="Control-step actuator delay @ 50Hz (default 2 = 40ms DS3235+Pi5).")
 parser.add_argument("--walk_vx", type=float, default=0.22, help="Forward command [m/s] after handoff.")
 parser.add_argument("--video", type=Path, default=None, help="Optional sequential 4-pose Recovery+Walk MP4.")
 AppLauncher.add_app_launcher_args(parser)
@@ -319,8 +320,8 @@ def main() -> None:
     env_cfg.actions.joint_pos.max_link_diff_rad = 0.0
     env_cfg.actions.joint_pos.max_pin_dist_m = 0.0
     env_cfg.actions.joint_pos.max_lr_sh_sum_rad = 0.0
-    env_cfg.actions.joint_pos.min_delay = 1
-    env_cfg.actions.joint_pos.max_delay = 1
+    env_cfg.actions.joint_pos.min_delay = args_cli.delay
+    env_cfg.actions.joint_pos.max_delay = args_cli.delay
 
     render_mode = "rgb_array" if is_video else None
     env = gym.make(rec_task_id, cfg=env_cfg, render_mode=render_mode)

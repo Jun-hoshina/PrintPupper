@@ -1,25 +1,49 @@
-# PrintPupper v0.2 (Raspberry Pi 5 port) physical & actuator parameters for Fall Recovery
-# Keeps exact 1719 g measured mass (incl. ~150 g 2S LiPo under belly & Pi 5 inside top box)
-# and closed-loop 4-bar linkage, with 100% CAD + real-hardware verified collision-free AND
-# tensile-singularity-safe limits (prevents 3D-printed lowerknee tensile failure!):
-#   - fl/fr_shoulder: [-0.40, +1.45] rad (-22.9..+83.1 deg; clears -27d inward & +87d outward base hits)
-#   - bl/br_shoulder: [-1.45, +0.30] rad (-83.1..+17.2 deg; clears +21d BL/BR inward base hit)
-#   - thigh:          [-0.95, +1.55] rad (-54.4..+88.8 deg; strong +91mm back-side reach while keeping uk >= th+0.15!)
-#   - upperknee:      [-0.90, +1.80] rad (-51.6..+103.1 deg; clears -60d thigh-servo stop & leads thigh for >=20d lag margin!)
-#   - Runtime + training action guard additionally enforces exact 4-bar pin distance |P1(uk)-Kc(th)| <= 137 mm
-#     (mu <= 131 deg, tensile amplification <= 1.33x, >= 16 deg servo lag margin before 150 mm snap!).
+# PrintPupper v0.2 (Raspberry Pi 5 port) physical & actuator parameters for Fall Recovery (v6 Sim2Real)
+# Rebuilt with:
+#   1. Component-based non-uniform density inertia tensors via exact 3D parallel-axis theorem
+#      for base_link (4x 60g DS3235 + 120g Pi 5/cooler/PCB + 150g 2S LiPo + 3D-printed chassis)
+#      and all 4 shoulder_links (2x 60g DS3235 offset outward Y_local=+-18..20mm + 28g coxa shell).
+#   2. DS3235 identified DC-motor parameters from 200 kHz bench data (`DS3235調査_params.json`):
+#      measured 3.85 rad/s @ 4.59V -> ~5.8 rad/s @ 7.0V (under 2S LiPo load), stall ~3.0 Nm,
+#      wn=14.85 rad/s, zeta=0.81, pure dead time 4ms + mechanical onset ~22ms + Pi 5 loop delay -> 1-3 steps @ 50Hz.
+#   3. 100% CAD + real-hardware verified collision-free AND tensile-singularity-safe joint limits.
 
 robot:
   name: "PrintPupper_v02_Recover"
   total_mass_target_kg: 1.719
 
   link_mass_overrides_kg:
-    fl_shoulder_link_1: 0.142
-    fr_shoulder_link_1: 0.142
-    bl_shoulder_link_1: 0.142
-    br_shoulder_link_1: 0.142
+    fl_shoulder_link_1: 0.148
+    fr_shoulder_link_1: 0.148
+    bl_shoulder_link_1: 0.148
+    br_shoulder_link_1: 0.148
 
-  base_com_offset_m: [0.007, 0.0, 0.010]
+  # Exact 3D parallel-axis composition of dense metal/battery/electronics parts + remaining 3D-printed shell
+  component_inertia:
+    base_link:
+      boxes:
+        - {name: "fl_sh_ds3235", mass_kg: 0.060, pos_m: [+0.085, +0.025, +0.015], box_m: [0.0385, 0.020, 0.040]}
+        - {name: "fr_sh_ds3235", mass_kg: 0.060, pos_m: [+0.085, -0.025, +0.015], box_m: [0.0385, 0.020, 0.040]}
+        - {name: "bl_sh_ds3235", mass_kg: 0.060, pos_m: [-0.085, +0.025, +0.015], box_m: [0.0385, 0.020, 0.040]}
+        - {name: "br_sh_ds3235", mass_kg: 0.060, pos_m: [-0.085, -0.025, +0.015], box_m: [0.0385, 0.020, 0.040]}
+        - {name: "pi5_cooler_pcb", mass_kg: 0.120, pos_m: [0.000, 0.000, +0.055], box_m: [0.085, 0.060, 0.030]}
+        - {name: "lipo_2s_150g", mass_kg: 0.150, pos_m: [0.000, 0.000, -0.025], box_m: [0.075, 0.035, 0.022]}
+    fl_shoulder_link_1:
+      boxes:
+        - {name: "fl_th_ds3235", mass_kg: 0.060, pos_m: [+0.028, +0.020, +0.000], box_m: [0.040, 0.0385, 0.020]}
+        - {name: "fl_uk_ds3235", mass_kg: 0.060, pos_m: [+0.022, +0.018, -0.022], box_m: [0.040, 0.0385, 0.020]}
+    fr_shoulder_link_1:
+      boxes:
+        - {name: "fr_th_ds3235", mass_kg: 0.060, pos_m: [+0.028, -0.020, +0.000], box_m: [0.040, 0.0385, 0.020]}
+        - {name: "fr_uk_ds3235", mass_kg: 0.060, pos_m: [+0.022, -0.018, -0.022], box_m: [0.040, 0.0385, 0.020]}
+    bl_shoulder_link_1:
+      boxes:
+        - {name: "bl_th_ds3235", mass_kg: 0.060, pos_m: [-0.038, +0.020, +0.000], box_m: [0.040, 0.0385, 0.020]}
+        - {name: "bl_uk_ds3235", mass_kg: 0.060, pos_m: [-0.044, +0.018, -0.022], box_m: [0.040, 0.0385, 0.020]}
+    br_shoulder_link_1:
+      boxes:
+        - {name: "br_th_ds3235", mass_kg: 0.060, pos_m: [-0.038, -0.020, +0.000], box_m: [0.040, 0.0385, 0.020]}
+        - {name: "br_uk_ds3235", mass_kg: 0.060, pos_m: [-0.044, -0.018, -0.022], box_m: [0.040, 0.0385, 0.020]}
 
   joint_limits_rad:
     shoulder: [-0.30, 0.30]
@@ -35,11 +59,11 @@ robot:
     br_shoulder_joint: [-1.45, 0.30]
 
   servo:
-    effort_limit_nm: 3.2
-    velocity_limit_rad_s: 9.0
-    stiffness: 25.0
-    damping: 0.6
-    active_armature: 0.001
+    effort_limit_nm: 3.0
+    velocity_limit_rad_s: 5.8
+    stiffness: 20.0
+    damping: 0.45
+    active_armature: 0.008
     passive_damping: 0.005
     passive_armature: 0.0005
 
